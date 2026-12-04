@@ -1,0 +1,62 @@
+import { open, labels, tap } from './lib.mjs';
+const role = process.argv[2];
+const api = async (m, path, tok, body) => { const r = await fetch('https://erp.alazzamdev.com/api' + path, { method: m, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + tok }, body: body && JSON.stringify(body) }); return r.json(); };
+const tok = (await (await fetch('https://erp.alazzamdev.com/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: `${role}@demo.local`, password: 'demo1234' }) })).json()).token;
+const out = { role, steps: [] };
+const log = (s) => { out.steps.push(s); console.log(`[${role}] ${s}`); };
+const { b, p } = await open(role);
+const menu = (await labels(p)).filter(x => x.startsWith('button:')).map(x => x.slice(7));
+log('menu: ' + menu.join(' | '));
+const hasChart = (await labels(p)).some(x => x.includes('صافي المبيعات وصافي الربح أسبوعياً'));
+log('weekly chart on dashboard: ' + hasChart);
+await p.setViewportSize({ width: 1280, height: 1250 }); await p.waitForTimeout(1500); await p.screenshot({ path: `/tmp/shots/${role}-dashboard.png` }); await p.setViewportSize({ width: 1280, height: 800 }); await p.waitForTimeout(800);
+if (menu.includes('جهات الاتصال')) {
+  const before = (await api('GET', '/crm/contacts?limit=500', tok)).total;
+  await tap(p, 'جهات الاتصال', 'button');
+  await p.screenshot({ path: `/tmp/shots/${role}-contacts-list.png` });
+  await tap(p, 'جديد', 'button');
+  await p.screenshot({ path: `/tmp/shots/${role}-contact-new-form.png` });
+  const f = p.locator('input[aria-label="الاسم *"]').first();
+  await f.focus(); await p.waitForTimeout(600); await p.keyboard.type(`UI Test ${role}`);
+  await p.waitForTimeout(500);
+  await p.screenshot({ path: `/tmp/shots/${role}-contact-filled.png` });
+  await tap(p, 'حفظ', 'button');
+  await p.waitForTimeout(1500);
+  const after = (await api('GET', '/crm/contacts?limit=500', tok));
+  log(`create contact via UI: total ${before} -> ${after.total}; found=${after.items.some(c => c.name === `UI Test ${role}` && c.kind)}`);
+  await p.screenshot({ path: `/tmp/shots/${role}-contact-saved.png` });
+  // CSV dialogs
+  await tap(p, 'جهات الاتصال', 'button');
+  await tap(p, 'استيراد CSV', 'button');
+  await p.screenshot({ path: `/tmp/shots/${role}-csv-import-dialog.png` });
+  await p.locator('textarea').last().focus(); await p.waitForTimeout(700);
+  await p.keyboard.type('name,kind\\nGood Row,customer\\nBad Row,bogus'.replace(/\\n/g, '\n'), { delay: 5 });
+  await tap(p, 'استيراد', 'button');
+  await p.waitForTimeout(3000);
+  const lbl = (await labels(p)).filter(x => x.includes('Row '));
+  log('import bad CSV error shown: ' + JSON.stringify(lbl.slice(0, 1)));
+  await p.screenshot({ path: `/tmp/shots/${role}-csv-import-error.png` });
+  const n = (await api('GET', '/crm/contacts?limit=500', tok)).total;
+  log(`all-or-nothing: total after failed import = ${n} (expected ${after.total})`);
+  await p.keyboard.press('Escape'); await p.waitForTimeout(800);
+  await tap(p, 'نسخ كـ CSV', 'button');
+  await p.screenshot({ path: `/tmp/shots/${role}-csv-copied.png` });
+  const clip = await p.evaluate(async () => { try { return await navigator.clipboard.readText(); } catch (e) { return 'ERR ' + e.message; } });
+  log('clipboard starts: ' + JSON.stringify(clip.slice(0, 60)));
+}
+if (menu.includes('الفواتير')) {
+  const inv = (await api('GET', '/accounting/invoices?limit=500', tok)).items.find(i => i.kind === 'customer' && ['open', 'partial'].includes(i.status) && i.total - i.paid_amount >= 500);
+  await tap(p, 'الفواتير', 'button');
+  await p.screenshot({ path: `/tmp/shots/${role}-invoices.png` });
+  await tap(p, inv.number, 'row');
+  await p.screenshot({ path: `/tmp/shots/${role}-invoice-detail.png` });
+  await tap(p, 'تسجيل دفعة', 'button');
+  await p.keyboard.type('500');
+  await p.screenshot({ path: `/tmp/shots/${role}-pay-dialog.png` });
+  await tap(p, 'تأكيد', 'button');
+  await p.waitForTimeout(1500);
+  const a = (await api('GET', `/accounting/invoices/${inv.id}`, tok));
+  log(`pay 500 on ${inv.number}: paid_amount ${inv.paid_amount} -> ${a.paid_amount}, status ${inv.status} -> ${a.status}`);
+  await p.screenshot({ path: `/tmp/shots/${role}-invoice-after-pay.png` });
+}
+await b.close();
