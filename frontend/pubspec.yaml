@@ -18,6 +18,8 @@ dependencies:
     path: packages/feature_hr
   feature_inventory:
     path: packages/feature_inventory
+  feature_purchasing:
+    path: packages/feature_purchasing
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -24,6 +24,7 @@ IconData iconFor(String name) => switch (name) {
       'wallet' => Icons.account_balance_wallet_outlined,
       'warning' => Icons.warning_amber_rounded,
       'edit' => Icons.edit_note,
+      'camera' => Icons.document_scanner_outlined,
       _ => Icons.circle_outlined,
     };
 
