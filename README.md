@@ -7,8 +7,8 @@ All data is demo data.
 ## Scope (honest)
 Included: customers/leads and deals, sales orders, purchase orders, stock with weighted-average cost, invoices and vendor bills,
 double-entry journal, trial balance / P&L / balance sheet, employees, leave requests, payroll run, roles per module, Arabic RTL + English.
-Not included: multi-currency, ZATCA e-invoicing, partial payments, returns/credit notes, manufacturing, warehouses/locations,
-audit trail UI, production-grade money handling (amounts are rounded decimals, not integer halalas), SQLite is single-node.
+Included in round 4: per-field audit log (admin screen), multiple warehouses with transfers, purchase-order approval above 10,000 SAR, printable invoice with a ZATCA Phase 1 style QR (not Phase 2).
+Not included: multi-currency, ZATCA Phase 2 e-invoicing (signed XML, clearance), manufacturing, lots/serials, production-grade money handling (amounts are rounded decimals, not integer halalas), SQLite is single-node.
 
 ## Architecture
 ```

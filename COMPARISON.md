@@ -9,12 +9,12 @@ Compared with SAP S/4HANA, Microsoft Dynamics 365, Oracle NetSuite, Odoo and ERP
 | Stock adjustments hit the ledger | Yes | Adjustments post to a shrinkage account (found by the load test: the ledger drifted by about 7.5k SAR before) | Closed |
 | Demo reset | n/a | `POST /api/admin/reset` (admin) and `POST /api/admin/clock` | Closed |
 | Role-based access | Fine-grained, per document and field | Role per module, admin sees all | Partial: no field level rules |
-| Audit trail | Every change logged | Journal and stock ledger are append-only; no per-field change log | Gap |
+| Audit trail | Every change logged | `core_audit`: one row per changed field (old, new, user, time) for every create/update/delete through the generic CRUD and status changes; admin-only screen. Direct SQL inside module code that bypasses `patchRecord` (seed data, ledger inserts) is not logged | Closed (with that limit) |
 | Partial payments | Yes | Invoices are paid in full only | Gap (feasible) |
 | Multi-currency | Yes | SAR only, 15% VAT | Gap |
-| Multi-warehouse, lots, serials | Yes | One stock location, weighted average cost | Gap |
-| Approval workflows | Yes | Leave approve/reject only | Gap |
-| Document printing / PDF / ZATCA e-invoicing | Yes | None | Gap (needs ZATCA integration) |
+| Multi-warehouse, lots, serials | Yes | Warehouses, stock per warehouse, transfers (paired ledger moves, no accounting effect), per-warehouse negative check; sales take stock from the default warehouse first. No lots or serials; one average cost per product across warehouses | Partial |
+| Approval workflows | Yes | Leave approve/reject, plus purchase orders of 10,000 SAR or more need approve/reject by admin or accountant before they can be ordered. Fixed rule, no configurable multi-step chains | Partial |
+| Document printing / PDF / ZATCA e-invoicing | Yes | Printable Arabic invoice (browser print / save as PDF) with a ZATCA Phase 1 style QR (TLV, base64) using a demo VAT number. No Phase 2: no signed XML, no clearance or reporting to the ZATCA platform | Partial (Phase 1 QR only) |
 | Manufacturing, projects, POS, e-commerce | Yes | Not in scope | Gap |
 | Reporting designer, dashboards with charts | Yes | Fixed reports, KPI cards | Gap |
 | Email, attachments, notes on records | Yes | None | Gap |
