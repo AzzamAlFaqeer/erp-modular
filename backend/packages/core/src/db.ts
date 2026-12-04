@@ -1,43 +1,59 @@
-import { DatabaseSync } from 'node:sqlite';
-
 export type Row = Record<string, any>;
 
+/** Storage driver. Node uses node:sqlite, the Cloudflare build uses Durable Object SQLite. */
+export interface Driver {
+  all(sql: string, params: any[]): Row[];
+  run(sql: string, params: any[]): { changes: number; id: number };
+  exec(sql: string): void;
+  /** Run fn atomically (outermost transaction). */
+  transaction<T>(fn: () => T): T;
+  /** True if nested rollbacks are supported (savepoints). */
+  savepoints: boolean;
+  savepoint?(name: string, action: 'begin' | 'release' | 'rollback'): void;
+}
+
 export class Db {
-  raw: DatabaseSync;
+  driver: Driver;
   depth = 0;
-  constructor(file: string) {
-    this.raw = new DatabaseSync(file);
-    this.raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  constructor(driver: Driver) {
+    this.driver = driver;
   }
   exec(sql: string) {
-    this.raw.exec(sql);
+    this.driver.exec(sql);
   }
   all(sql: string, ...params: any[]): Row[] {
-    return this.raw.prepare(sql).all(...params) as Row[];
+    return this.driver.all(sql, params);
   }
   get(sql: string, ...params: any[]): Row | undefined {
-    return this.raw.prepare(sql).get(...params) as Row | undefined;
+    return this.driver.all(sql, params)[0];
   }
   run(sql: string, ...params: any[]): { changes: number; id: number } {
-    const r = this.raw.prepare(sql).run(...params);
-    return { changes: Number(r.changes), id: Number(r.lastInsertRowid) };
+    return this.driver.run(sql, params);
   }
-  /** Nested-safe transaction: outermost BEGIN/COMMIT, inner ones use savepoints. */
+  /** Nested-safe transaction: outermost is atomic, inner ones use savepoints when the driver has them. */
   tx<T>(fn: () => T): T {
+    if (this.depth === 0) {
+      return this.driver.transaction(() => {
+        this.depth++;
+        try {
+          return fn();
+        } finally {
+          this.depth--;
+        }
+      });
+    }
+    if (!this.driver.savepoints) return fn();
     const name = `sp${this.depth}`;
-    if (this.depth === 0) this.raw.exec('BEGIN');
-    else this.raw.exec(`SAVEPOINT ${name}`);
+    this.driver.savepoint!(name, 'begin');
     this.depth++;
     try {
       const out = fn();
       this.depth--;
-      if (this.depth === 0) this.raw.exec('COMMIT');
-      else this.raw.exec(`RELEASE ${name}`);
+      this.driver.savepoint!(name, 'release');
       return out;
     } catch (e) {
       this.depth--;
-      if (this.depth === 0) this.raw.exec('ROLLBACK');
-      else this.raw.exec(`ROLLBACK TO ${name}; RELEASE ${name}`);
+      this.driver.savepoint!(name, 'rollback');
       throw e;
     }
   }

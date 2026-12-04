@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildErp, listen } from '@erp/core';
-import { ALL_MODULES } from '../src/main.ts';
+import { buildErp } from '@erp/core';
+import { NodeDriver } from '@erp/core/node';
+import { ALL_MODULES } from '../src/modules.ts';
+import { startServer } from '../src/main.ts';
 
-const erp = buildErp({ dbFile: ':memory:', modules: ALL_MODULES, seed: true });
-const server = listen(erp.handler, 0);
+const erp = buildErp({ driver: new NodeDriver(':memory:'), modules: ALL_MODULES, seed: true });
+const server = startServer(erp, 0);
 await new Promise((r) => server.once('listening', r));
 const port = (server.address() as any).port;
 let token = '';

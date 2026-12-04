@@ -1,0 +1,2 @@
+{ "name": "@erp/worker", "version": "1.0.0", "type": "module", "private": true,
+  "scripts": { "deploy": "wrangler deploy" }, "devDependencies": { "wrangler": "^4" } }

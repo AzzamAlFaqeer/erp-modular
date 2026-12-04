@@ -1,4 +1,5 @@
 import { Db } from './db.ts';
+import type { Driver } from './db.ts';
 import type { Row } from './db.ts';
 import { EventBus } from './events.ts';
 import { Auth, hashPassword } from './auth.ts';
@@ -20,7 +21,7 @@ CREATE TABLE IF NOT EXISTS core_users (id INTEGER PRIMARY KEY AUTOINCREMENT, ema
 export interface Erp {
   ctx: AppContext;
   router: Router;
-  handler: ReturnType<typeof createApp>;
+  handle: ReturnType<typeof createApp>;
   modules: ModuleManifest[];
 }
 
@@ -43,8 +44,8 @@ function sortByDeps(mods: ModuleManifest[]): ModuleManifest[] {
   return out;
 }
 
-export function buildErp(opts: { dbFile: string; modules: ModuleManifest[]; seed?: boolean }): Erp {
-  const db = new Db(opts.dbFile);
+export function buildErp(opts: { driver: Driver; modules: ModuleManifest[]; seed?: boolean }): Erp {
+  const db = new Db(opts.driver);
   db.exec(CORE_SQL);
   const bus = new EventBus(db);
   const auth = new Auth(db);
@@ -148,12 +149,12 @@ export function buildErp(opts: { dbFile: string; modules: ModuleManifest[]; seed
     bus.drain();
   }
 
-  const handler = createApp(router, {
+  const handle = createApp(router, {
     authenticate: (t) => auth.verify(t),
     canAccess: (u, mod) => u.role === 'admin' || (roleAccess.get(mod) ?? []).includes(u.role),
     runInTx: (fn) => db.tx(fn),
     afterCommit: () => bus.drain(),
   });
   void badRequest;
-  return { ctx, router, handler, modules };
+  return { ctx, router, handle, modules };
 }

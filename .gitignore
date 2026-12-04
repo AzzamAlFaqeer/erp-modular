@@ -2,3 +2,5 @@ node_modules
 *.db*
 build
 .dart_tool
+apps/worker/public
+.wrangler

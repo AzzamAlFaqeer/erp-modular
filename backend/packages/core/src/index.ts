@@ -9,3 +9,4 @@ export * from './types.ts';
 export * from './registry.ts';
 export * from './fields.ts';
 export * from './doc.ts';
+export * from './do-driver.ts';

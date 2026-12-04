@@ -1,1 +1,1 @@
-{ "name": "@erp/core", "version": "1.0.0", "type": "module", "exports": "./src/index.ts" }
+{ "name": "@erp/core", "version": "1.0.0", "type": "module", "exports": { ".": "./src/index.ts", "./node": "./src/node-driver.ts" } }

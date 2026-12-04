@@ -1,5 +1,3 @@
-import { createServer } from 'node:http';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { HttpError, forbidden, notFound, unauthorized } from './errors.ts';
 import type { AuthUser } from './auth.ts';
 
@@ -59,54 +57,54 @@ export interface ServerHooks {
   afterCommit(): void;
 }
 
-async function readBody(req: IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(c as Buffer);
-  const raw = Buffer.concat(chunks).toString('utf8');
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw new HttpError(400, 'Invalid JSON body');
-  }
+export interface RawRequest {
+  method: string;
+  path: string; // without the /api prefix check done here: pass the full path
+  query: Record<string, string>;
+  authorization: string | null;
+  bodyText: string;
+}
+export interface RawResponse {
+  status: number;
+  data: unknown;
 }
 
+export const CORS_HEADERS = {
+  'content-type': 'application/json; charset=utf-8',
+  'access-control-allow-origin': '*',
+  'access-control-allow-headers': 'authorization, content-type',
+  'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
+};
+
+/** Transport-agnostic request handler: the Node server and the Cloudflare Worker both call this. */
 export function createApp(router: Router, hooks: ServerHooks) {
-  return async (req: IncomingMessage, res: ServerResponse) => {
-    const send = (status: number, data: unknown) => {
-      res.writeHead(status, {
-        'content-type': 'application/json; charset=utf-8',
-        'access-control-allow-origin': '*',
-        'access-control-allow-headers': 'authorization, content-type',
-        'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
-      });
-      res.end(JSON.stringify(data));
-    };
+  return (req: RawRequest): RawResponse => {
     try {
-      if (req.method === 'OPTIONS') return send(204, {});
-      const url = new URL(req.url ?? '/', 'http://x');
-      if (!url.pathname.startsWith('/api/')) return send(404, { error: 'Not found' });
-      const m = router.match(req.method ?? 'GET', url.pathname.slice(4));
+      if (req.method === 'OPTIONS') return { status: 204, data: {} };
+      if (!req.path.startsWith('/api/')) return { status: 404, data: { error: 'Not found' } };
+      const m = router.match(req.method, req.path.slice(4));
       if (!m) throw notFound('Route not found');
-      const auth = req.headers.authorization;
+      const auth = req.authorization;
       const user = hooks.authenticate(auth?.startsWith('Bearer ') ? auth.slice(7) : null);
       if (m.route.module !== null) {
         if (!user) throw unauthorized();
         if (!hooks.canAccess(user, m.route.module)) throw forbidden('No access to this module');
       }
-      const body = ['POST', 'PUT'].includes(req.method ?? '') ? await readBody(req) : {};
-      const query = Object.fromEntries(url.searchParams.entries());
-      const out = hooks.runInTx(() => m.route.handler({ params: m.params, query, body, user }));
+      let body: any = {};
+      if (['POST', 'PUT'].includes(req.method) && req.bodyText) {
+        try {
+          body = JSON.parse(req.bodyText);
+        } catch {
+          throw new HttpError(400, 'Invalid JSON body');
+        }
+      }
+      const out = hooks.runInTx(() => m.route.handler({ params: m.params, query: req.query, body, user }));
       hooks.afterCommit();
-      send(200, out ?? { ok: true });
+      return { status: 200, data: out ?? { ok: true } };
     } catch (e: any) {
-      if (e instanceof HttpError) return send(e.status, { error: e.message });
+      if (e instanceof HttpError) return { status: e.status, data: { error: e.message } };
       console.error(e);
-      send(500, { error: 'Internal error' });
+      return { status: 500, data: { error: 'Internal error' } };
     }
   };
-}
-
-export function listen(handler: ReturnType<typeof createApp>, port: number) {
-  return createServer(handler).listen(port, '0.0.0.0');
 }
