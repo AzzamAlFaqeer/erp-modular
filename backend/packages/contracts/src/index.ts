@@ -97,6 +97,20 @@ export interface EventMap {
     tax: number;
     total: number;
   };
+  /** A reviewed purchase receipt (scanned or typed). Lines with productId go to stock; the others are non-stock expense. */
+  'purchasing.receipt.confirmed': {
+    receiptId: number;
+    number: string;
+    vendorName: string;
+    invoiceNo: string | null;
+    date: string;
+    lines: { productId: number | null; name: string; qty: number; unitPrice: number; lineTotal: number }[];
+    stockSubtotal: number;
+    expenseSubtotal: number;
+    subtotal: number;
+    tax: number;
+    total: number;
+  };
   'inventory.stock.deducted': {
     orderNumber: string;
     costOfGoods: number; // total cost value leaving stock

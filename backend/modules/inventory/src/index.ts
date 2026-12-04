@@ -185,20 +185,23 @@ export const inventory: ModuleManifest = {
       }
       ctx.bus.publish('inventory.stock.returned', { returnNumber: e.number, orderNumber: e.orderNumber, costOfGoods: round2(cogs) });
     });
-    // A received purchase brings stock in and updates the weighted-average cost.
-    ctx.bus.subscribe('purchasing.order.received', 'inventory.receive', (e) => {
+    // A received purchase (or a confirmed purchase receipt) brings stock in and updates the weighted-average cost.
+    const receiveLines = (ref: string, lines: { productId: number; qty: number; unitPrice: number }[]) => {
       let value = 0;
-      for (const l of e.lines) {
+      for (const l of lines) {
         const p = ctx.db.get('SELECT on_hand, cost FROM inv_products WHERE id = ?', l.productId);
         if (!p) continue;
         const base = Math.max(p.on_hand, 0);
         const newCost = base + l.qty > 0 ? round2((base * p.cost + l.qty * l.unitPrice) / (base + l.qty)) : l.unitPrice;
         patchRecord(ctx.db, 'inv_products', l.productId, { cost: newCost });
-        move(ctx, l.productId, l.qty, 'in', e.number);
+        move(ctx, l.productId, l.qty, 'in', ref);
         value += l.qty * l.unitPrice;
       }
-      ctx.bus.publish('inventory.stock.received', { orderNumber: e.number, value: round2(value) });
-    });
+      ctx.bus.publish('inventory.stock.received', { orderNumber: ref, value: round2(value) });
+    };
+    ctx.bus.subscribe('purchasing.order.received', 'inventory.receive', (e) => receiveLines(e.number, e.lines));
+    ctx.bus.subscribe('purchasing.receipt.confirmed', 'inventory.receive-receipt', (e) =>
+      receiveLines(e.number, e.lines.filter((l) => l.productId !== null).map((l) => ({ productId: l.productId!, qty: l.qty, unitPrice: l.unitPrice }))));
   },
   kpis(ctx) {
     const r = ctx.db.get(`SELECT COUNT(*) n, COALESCE(SUM(on_hand*cost),0) v,

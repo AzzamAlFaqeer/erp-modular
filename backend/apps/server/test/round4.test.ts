@@ -124,3 +124,48 @@ test('invoice lines: copied from the order, VAT adds up, print lists every line'
   const bill = (await api('accountant', 'GET', `/accounting/invoices?order_ref=${po.number}`)).data.items[0];
   assert.equal((await api('accountant', 'GET', `/accounting/invoices/${bill.id}`)).data.lines.length, 1);
 });
+
+// Ground truth read by a person from the photographed receipt (supermarket, 17 lines, prices before VAT).
+const TRUTH = [[4.82, 1, 4.82], [1.0, 6, 6.0], [1.91, 1, 1.91], [12.1, 1, 12.1], [2.27, 1, 2.27], [5.44, 1, 5.44], [9.89, 1, 9.89], [33.99, 1, 33.99], [0.98, 1, 0.98],
+  [0.98, 5, 4.89], [9.95, 1, 9.95], [6.8, 1, 6.8], [4.8, 3, 14.39], [1.5, 3, 4.49], [14.79, 1, 14.79], [9.99, 1, 9.99], [2.99, 3, 8.97]];
+const receipt = (over: any = {}) => ({ prices_include_vat: true,
+  supplier: 'Bassatin Food Trading', vat_number: '311318869300003', date: '2026-11-09', invoice_no: '263970400164972', vat: 19.78, stated_total: 151.65, stated_subtotal: 131.87,
+  lines: TRUTH.map(([p, q, t], i) => ({ name: `Item ${i + 1}`, code: `99${i}`, qty: q, unit_price: p, line_total: t })), ...over });
+
+test('receipt: real receipt numbers check clean; mistakes are flagged; nothing saved by check', async () => {
+  const before = (await api('warehouse', 'GET', '/purchasing/vendors')).data.total;
+  const ok = (await api('warehouse', 'POST', '/purchasing/receipts/check', receipt())).data;
+  assert.deepEqual(ok.warnings, []); assert.equal(ok.subtotal, 131.87); assert.equal(ok.vat, 19.78); assert.equal(ok.total, 151.65); assert.equal(ok.supplier_exists, false);
+  // what the AI actually returned for line 11 and line 10 on the live test (9.85 instead of 9.95, 0.89 instead of 0.98)
+  const bad = receipt(); bad.lines[10] = { ...bad.lines[10], unit_price: 9.85, line_total: 9.85 }; bad.lines[9] = { ...bad.lines[9], unit_price: 0.89, line_total: 4.45 };
+  const w = (await api('warehouse', 'POST', '/purchasing/receipts/check', bad)).data.warnings;
+  assert.ok(w.some((x: string) => x.includes('Lines add up to 151.13 but the receipt total is 151.65')), w.join('|'));
+  assert.equal((await api('warehouse', 'GET', '/purchasing/vendors')).data.total, before);
+  assert.equal((await api('warehouse', 'POST', '/purchasing/receipts/confirm', bad)).status, 409, 'confirm refuses unreviewed mismatches');
+  assert.equal((await api('warehouse', 'POST', '/purchasing/receipts/check', { ...receipt(), date: '09/11/2026' })).status, 400);
+  assert.equal((await api('hr', 'POST', '/purchasing/receipts/check', receipt())).status, 403);
+});
+
+test('receipt confirm: new supplier, stock for mapped lines, expense for the rest, balanced books, no duplicates', async () => {
+  const stock0 = (await api('warehouse', 'GET', '/inventory/products/3')).data;
+  const body = receipt(); body.lines[0] = { ...body.lines[0], product_id: 3, name: 'Wireless Keyboard', qty: 2, unit_price: 2.41, line_total: 4.82 };
+  body.lines.forEach((l: any) => { l.line_total = l.line_total; });
+  const r = await api('warehouse', 'POST', '/purchasing/receipts/confirm', body);
+  assert.equal(r.status, 200, JSON.stringify(r.data)); assert.equal(r.data.vendor_created, true); assert.equal(r.data.total, 151.65); assert.equal(r.data.lines.length, 17);
+  const vendor = (await api('warehouse', 'GET', '/purchasing/vendors?q=Bassatin')).data.items[0]; assert.equal(vendor.vat_number, '311318869300003');
+  assert.equal((await api('warehouse', 'GET', '/inventory/products/3')).data.on_hand, stock0.on_hand + 2);
+  const bill = (await api('accountant', 'GET', `/accounting/invoices?order_ref=${r.data.number}`)).data.items[0];
+  assert.equal(bill.kind, 'vendor'); assert.equal(bill.total, 151.65); assert.equal(bill.tax, 19.78); assert.equal(bill.date, '2026-11-09');
+  assert.equal((await api('accountant', 'GET', `/accounting/invoices/${bill.id}`)).data.lines.length, 17);
+  const t = (await api('accountant', 'GET', '/accounting/reports/trial-balance')).data; assert.equal(t.totalDebit, t.totalCredit);
+  const exp = t.rows.find((x: any) => x.code === '5200'); assert.equal(exp.balance, 127.68);
+  // same supplier invoice again, and a second confirm with the known supplier
+  assert.equal((await api('warehouse', 'POST', '/purchasing/receipts/confirm', body)).status, 409);
+  const again = await api('warehouse', 'POST', '/purchasing/receipts/confirm', receipt({ invoice_no: 'OTHER-1', supplier: 'bassatin food trading', vat_number: '' }));
+  assert.equal(again.data.vendor_created, false);
+  assert.equal((await api('warehouse', 'GET', '/purchasing/vendors?q=Bassatin')).data.total, 1);
+  // accepted warnings are recorded
+  const bad = receipt({ invoice_no: 'MISMATCH-1', stated_total: 150 });
+  assert.equal((await api('warehouse', 'POST', '/purchasing/receipts/confirm', { ...bad, accept_warnings: true })).data.warnings.includes('receipt total is 150'), true);
+  assert.ok((await api('admin', 'GET', '/admin/audit?q=pur_receipts')).data.items.some((x: any) => x.action === 'create' && x.user_email === 'warehouse@demo.local'));
+});

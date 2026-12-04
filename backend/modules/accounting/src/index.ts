@@ -5,7 +5,7 @@ import type { AccountingApi, JournalEntryInput } from '@erp/contracts';
 
 /** Account codes used by the automatic postings. One place, so a chart change is one edit. */
 const A = { cash: '1000', ar: '1200', inventory: '1300', vatIn: '1400', ap: '2000', vatOut: '2100',
-  equity: '3000', revenue: '4000', cogs: '5000', shrink: '5100', salaries: '6000' };
+  equity: '3000', revenue: '4000', cogs: '5000', shrink: '5100', purchases: '5200', salaries: '6000' };
 
 const readOnlyLock = () => 'Posted journal entries cannot be changed';
 
@@ -89,11 +89,11 @@ function saveLines(ctx: AppContext, invoiceId: number, lines: { name: string; qt
   });
 }
 
-function createInvoice(ctx: AppContext, kind: 'customer' | 'vendor', partner: string, orderRef: string, subtotal: number, tax: number, total: number, lines: { name: string; qty: number; unitPrice: number }[] = []) {
+function createInvoice(ctx: AppContext, kind: 'customer' | 'vendor', partner: string, orderRef: string, subtotal: number, tax: number, total: number, lines: { name: string; qty: number; unitPrice: number }[] = [], date?: string) {
   const number = ctx.nextNumber(kind === 'customer' ? 'INV' : 'BILL');
   const id = ctx.db.run(
     `INSERT INTO acc_invoices (number, kind, partner_name, order_ref, date, subtotal, tax, total, paid_amount, status) VALUES (?,?,?,?,?,?,?,?,0,'open')`,
-    number, kind, partner, orderRef, ctx.today(), subtotal, tax, total).id;
+    number, kind, partner, orderRef, date ?? ctx.today(), subtotal, tax, total).id;
   saveLines(ctx, id, lines, tax);
   ctx.bus.publish('accounting.invoice.created', { invoiceId: id, number, orderNumber: orderRef, total });
   return { id, number };
@@ -118,7 +118,9 @@ export const accounting: ModuleManifest = {
   ],
   // Older databases (the live demo) get the shrinkage account without a reseed.
   migrations: [`INSERT INTO acc_accounts (code, name, type) SELECT '5100', 'Inventory adjustments (shrinkage)', 'expense'
-    WHERE EXISTS (SELECT 1 FROM acc_accounts) AND NOT EXISTS (SELECT 1 FROM acc_accounts WHERE code = '5100')`],
+    WHERE EXISTS (SELECT 1 FROM acc_accounts) AND NOT EXISTS (SELECT 1 FROM acc_accounts WHERE code = '5100')`,
+    `INSERT INTO acc_accounts (code, name, type) SELECT '5200', 'Purchases (non-stock expenses)', 'expense'
+    WHERE EXISTS (SELECT 1 FROM acc_accounts) AND NOT EXISTS (SELECT 1 FROM acc_accounts WHERE code = '5200')`],
   resources: [invoices, entries, accounts],
   services(ctx) {
     const api: AccountingApi = { postEntry: (e) => postEntry(ctx, e) };
@@ -230,6 +232,12 @@ export const accounting: ModuleManifest = {
       postEntry(ctx, { date: ctx.today(), memo: `Vendor bill ${bill.number}`, source: `purchase_order:${e.number}`,
         lines: [{ account: A.inventory, debit: e.subtotal }, ...(e.tax ? [{ account: A.vatIn, debit: e.tax }] : []), { account: A.ap, credit: e.total }] });
     });
+    ctx.bus.subscribe('purchasing.receipt.confirmed', 'accounting.receipt-bill', (e) => {
+      const bill = createInvoice(ctx, 'vendor', e.vendorName, e.number, e.subtotal, e.tax, e.total, e.lines.map((l) => ({ name: l.name, qty: l.qty, unitPrice: l.unitPrice })), e.date);
+      postEntry(ctx, { date: e.date, memo: `Vendor bill ${bill.number} (receipt ${e.number}${e.invoiceNo ? `, supplier invoice ${e.invoiceNo}` : ''})`, source: `purchase_receipt:${e.number}`,
+        lines: [...(e.stockSubtotal ? [{ account: A.inventory, debit: e.stockSubtotal }] : []), ...(e.expenseSubtotal ? [{ account: A.purchases, debit: e.expenseSubtotal }] : []),
+          ...(e.tax ? [{ account: A.vatIn, debit: e.tax }] : []), { account: A.ap, credit: e.total }] });
+    });
     ctx.bus.subscribe('hr.payroll.run', 'accounting.payroll', (e) => {
       postEntry(ctx, { date: ctx.today(), memo: `Payroll ${e.period}`, source: `payroll:${e.period}`,
         lines: [{ account: A.salaries, debit: e.gross }, { account: A.cash, credit: e.gross }] });
@@ -250,7 +258,7 @@ export const accounting: ModuleManifest = {
       [A.cash, 'Cash and bank', 'asset'], [A.ar, 'Accounts receivable', 'asset'], [A.inventory, 'Inventory', 'asset'],
       [A.vatIn, 'VAT receivable (input)', 'asset'], [A.ap, 'Accounts payable', 'liability'], [A.vatOut, 'VAT payable (output)', 'liability'],
       [A.equity, "Owner's equity", 'equity'], [A.revenue, 'Sales revenue', 'revenue'], [A.cogs, 'Cost of goods sold', 'expense'],
-      [A.shrink, 'Inventory adjustments (shrinkage)', 'expense'], [A.salaries, 'Salaries expense', 'expense'],
+      [A.shrink, 'Inventory adjustments (shrinkage)', 'expense'], [A.purchases, 'Purchases (non-stock expenses)', 'expense'], [A.salaries, 'Salaries expense', 'expense'],
     ];
     for (const [code, name, type] of chart) ctx.db.run('INSERT INTO acc_accounts (code,name,type) VALUES (?,?,?)', code, name, type);
     // Demo opening balances. Stock value equals the inventory demo seed (12x2500 + 25x480 + 40x70 + 60x38 + 8x610 + 3x1250).
