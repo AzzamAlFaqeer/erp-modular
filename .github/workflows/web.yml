@@ -1,0 +1,29 @@
+name: build-web
+on:
+  push:
+    branches: [main]
+    paths: ['frontend/**', '.github/workflows/web.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Test
+        working-directory: frontend/packages/app_core
+        run: flutter pub get && flutter test
+      - name: Build web
+        working-directory: frontend
+        run: flutter pub get && flutter build web --release --dart-define=API_URL=https://erp.alazzamdev.com
+      - name: Publish build to web-dist branch
+        run: |
+          cd frontend/build/web
+          git init -q -b web-dist
+          git config user.name "ci" && git config user.email "ci@users.noreply.github.com"
+          git add -A && git commit -qm "web build from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" web-dist
