@@ -35,6 +35,13 @@ const invoices: ResourceDef = {
     field('paid_amount', 'money', 'Paid', 'المدفوع', { list: true }),
     field('status', 'enum', 'Status', 'الحالة', { list: true, options: enumOpts(['open', 'Open', 'مفتوحة'], ['partial', 'Partially paid', 'مدفوعة جزئياً'], ['paid', 'Paid', 'مدفوعة']) }),
   ],
+  lines: { table: 'acc_invoice_lines', fk: 'invoice_id', fields: [
+    field('name', 'string', 'Item', 'البند'),
+    field('qty', 'number', 'Qty', 'الكمية'),
+    field('unit_price', 'money', 'Unit price', 'سعر الوحدة'),
+    field('line_total', 'money', 'Total before VAT', 'الإجمالي قبل الضريبة'),
+    field('vat', 'money', 'VAT (15%)', 'الضريبة'),
+  ] },
   actions: [
     { key: 'pay', label: { en: 'Register payment', ar: 'تسجيل دفعة' }, method: 'POST', path: '/accounting/invoices/:id/pay',
       when: { field: 'status', in: ['open', 'partial'] }, style: 'primary',
@@ -71,11 +78,23 @@ function postEntry(ctx: AppContext, e: JournalEntryInput): number {
   return id;
 }
 
-function createInvoice(ctx: AppContext, kind: 'customer' | 'vendor', partner: string, orderRef: string, subtotal: number, tax: number, total: number) {
+/** Copy the document lines onto the invoice so it stays complete even if the order changes later. VAT per line, last line absorbs rounding so lines add up to the invoice tax. */
+function saveLines(ctx: AppContext, invoiceId: number, lines: { name: string; qty: number; unitPrice: number }[], tax: number) {
+  let left = tax;
+  lines.forEach((l, i) => {
+    const lt = round2(l.qty * l.unitPrice);
+    const vat = i === lines.length - 1 ? round2(left) : round2(lt * 0.15);
+    left = round2(left - vat);
+    ctx.db.run('INSERT INTO acc_invoice_lines (invoice_id, name, qty, unit_price, line_total, vat) VALUES (?,?,?,?,?,?)', invoiceId, l.name, l.qty, l.unitPrice, lt, vat);
+  });
+}
+
+function createInvoice(ctx: AppContext, kind: 'customer' | 'vendor', partner: string, orderRef: string, subtotal: number, tax: number, total: number, lines: { name: string; qty: number; unitPrice: number }[] = []) {
   const number = ctx.nextNumber(kind === 'customer' ? 'INV' : 'BILL');
   const id = ctx.db.run(
     `INSERT INTO acc_invoices (number, kind, partner_name, order_ref, date, subtotal, tax, total, paid_amount, status) VALUES (?,?,?,?,?,?,?,?,0,'open')`,
     number, kind, partner, orderRef, ctx.today(), subtotal, tax, total).id;
+  saveLines(ctx, id, lines, tax);
   ctx.bus.publish('accounting.invoice.created', { invoiceId: id, number, orderNumber: orderRef, total });
   return { id, number };
 }
@@ -177,7 +196,7 @@ export const accounting: ModuleManifest = {
   },
   subscriptions(ctx) {
     ctx.bus.subscribe('sales.order.confirmed', 'accounting.sales-invoice', (e) => {
-      const inv = createInvoice(ctx, 'customer', e.customerName, e.number, e.subtotal, e.tax, e.total);
+      const inv = createInvoice(ctx, 'customer', e.customerName, e.number, e.subtotal, e.tax, e.total, e.lines);
       postEntry(ctx, { date: ctx.today(), memo: `Invoice ${inv.number}`, source: `sales_order:${e.number}`,
         lines: [{ account: A.ar, debit: e.total }, { account: A.revenue, credit: e.subtotal }, ...(e.tax ? [{ account: A.vatOut, credit: e.tax }] : [])] });
     });
@@ -188,8 +207,9 @@ export const accounting: ModuleManifest = {
     });
     ctx.bus.subscribe('sales.return.posted', 'accounting.credit-note', (e) => {
       const number = ctx.nextNumber('CN');
-      ctx.db.run(`INSERT INTO acc_invoices (number, kind, partner_name, order_ref, date, subtotal, tax, total, paid_amount, status) VALUES (?,?,?,?,?,?,?,?,?,'paid')`,
-        number, 'credit', e.customerName, e.orderNumber, ctx.today(), e.subtotal, e.tax, e.total, e.total);
+      const cnId = ctx.db.run(`INSERT INTO acc_invoices (number, kind, partner_name, order_ref, date, subtotal, tax, total, paid_amount, status) VALUES (?,?,?,?,?,?,?,?,?,'paid')`,
+        number, 'credit', e.customerName, e.orderNumber, ctx.today(), e.subtotal, e.tax, e.total, e.total).id;
+      saveLines(ctx, cnId, e.lines, e.tax);
       postEntry(ctx, { date: ctx.today(), memo: `Credit note ${number} (return ${e.number})`, source: `sales_return:${e.number}`,
         lines: [{ account: A.revenue, debit: e.subtotal }, ...(e.tax ? [{ account: A.vatOut, debit: e.tax }] : []), { account: A.ar, credit: e.total }] });
     });
@@ -206,7 +226,7 @@ export const accounting: ModuleManifest = {
           : [{ account: A.inventory, debit: v }, { account: A.shrink, credit: v }] });
     });
     ctx.bus.subscribe('purchasing.order.received', 'accounting.vendor-bill', (e) => {
-      const bill = createInvoice(ctx, 'vendor', e.vendorName, e.number, e.subtotal, e.tax, e.total);
+      const bill = createInvoice(ctx, 'vendor', e.vendorName, e.number, e.subtotal, e.tax, e.total, e.lines);
       postEntry(ctx, { date: ctx.today(), memo: `Vendor bill ${bill.number}`, source: `purchase_order:${e.number}`,
         lines: [{ account: A.inventory, debit: e.subtotal }, ...(e.tax ? [{ account: A.vatIn, debit: e.tax }] : []), { account: A.ap, credit: e.total }] });
     });

@@ -1,6 +1,6 @@
 import qrcode from 'qrcode-generator';
 
-export const SELLER = { name: 'شركة العزام التجريبية (بيانات تجريبية)', vat: '300000000000003' };
+export const SELLER = { name: 'شركة العزام التجريبية (بيانات تجريبية)', vat: '300000000000003', address: 'الرياض، المملكة العربية السعودية (عنوان تجريبي)' };
 
 /** ZATCA Phase 1 QR payload: TLV (tag, length, UTF-8 value) for tags 1..5, base64 encoded. */
 export function zatcaTlv(seller: string, vat: string, timestamp: string, total: number, vatAmount: number): string {
@@ -40,15 +40,20 @@ export function invoiceHtml(inv: Record<string, any>): { html: string; qr: strin
     ['المجموع قبل الضريبة', money(inv.subtotal)], ['ضريبة القيمة المضافة (15%)', money(inv.tax)],
     ['الإجمالي', money(inv.total)], ['المدفوع', money(inv.paid_amount)], ['المتبقي', money(inv.total - inv.paid_amount)],
   ];
+  const lines: Record<string, any>[] = inv.lines ?? [];
+  const lineRows = lines.length
+    ? lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.name)}</td><td>${l.qty}</td><td>${money(l.unit_price)}</td><td>${money(l.line_total)}</td><td>${money(l.vat)}</td><td>${money(l.line_total + l.vat)}</td></tr>`).join('')
+    : `<tr><td colspan="7">تفاصيل البنود غير محفوظة لهذه الفاتورة القديمة</td></tr>`;
   const html = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${esc(inv.number)}</title>
 <style>body{font-family:Tahoma,Arial,sans-serif;margin:32px;color:#111}h1{margin:0 0 4px}table{border-collapse:collapse;width:100%;margin-top:16px}
 td,th{border:1px solid #bbb;padding:8px;text-align:right}th{background:#f1f1f1}.meta td{border:none;padding:2px 0}.qr{width:150px;height:150px}
-.foot{margin-top:24px;font-size:12px;color:#555}.top{display:flex;justify-content:space-between;align-items:flex-start}</style></head><body>
+.lines td,.lines th{font-size:13px}.totals{width:50%;margin-right:0;margin-left:auto}.foot{margin-top:24px;font-size:12px;color:#555}.top{display:flex;justify-content:space-between;align-items:flex-start}</style></head><body>
 <div class="top"><div><h1>${kind}</h1><table class="meta"><tr><td>رقم الفاتورة:</td><td>${esc(inv.number)}</td></tr>
 <tr><td>التاريخ:</td><td>${esc(inv.date)}</td></tr><tr><td>المرجع:</td><td>${esc(inv.order_ref)}</td></tr>
 <tr><td>البائع:</td><td>${esc(SELLER.name)}</td></tr><tr><td>الرقم الضريبي:</td><td>${SELLER.vat}</td></tr>
-<tr><td>الطرف:</td><td>${esc(inv.partner_name)}</td></tr></table></div><div class="qr">${svg}</div></div>
-<table><tr><th>البند</th><th>المبلغ (ر.س)</th></tr>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
+<tr><td>عنوان البائع:</td><td>${esc(SELLER.address)}</td></tr><tr><td>${inv.kind === 'vendor' ? 'المورّد' : 'المشتري'}:</td><td>${esc(inv.partner_name)}</td></tr></table></div><div class="qr">${svg}</div></div>
+<table class="lines"><tr><th>#</th><th>البند</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي قبل الضريبة</th><th>الضريبة 15%</th><th>الإجمالي شامل الضريبة</th></tr>${lineRows}</table>
+<table class="totals">${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
 <p class="foot">بيانات تجريبية. رمز QR بصيغة المرحلة الأولى من هيئة الزكاة (TLV بترميز base64). لا يشمل المرحلة الثانية (XML موقّع وربط مع منصة فاتورة).</p>
 </body></html>`;
   return { html, qr };

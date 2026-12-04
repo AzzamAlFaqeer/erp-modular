@@ -105,3 +105,22 @@ test('configurable approval rules: highest matching rule decides, edits are role
   const log = (await api('admin', 'GET', '/admin/audit?q=min_total')).data.items;
   assert.ok(log.some((r: any) => r.field === 'min_total' && r.old_value === '10000' && r.new_value === '20000' && r.user_email === 'accountant@demo.local'));
 });
+
+test('invoice lines: copied from the order, VAT adds up, print lists every line', async () => {
+  const so = (await api('sales', 'POST', '/sales/orders', { customer_id: 2, lines: [{ product_id: 3, qty: 3 }, { product_id: 4, qty: 7, unit_price: 33.33 }, { product_id: 2, qty: 1 }] })).data;
+  await api('sales', 'POST', `/sales/orders/${so.id}/confirm`);
+  const inv = (await api('accountant', 'GET', `/accounting/invoices?order_ref=${so.number}`)).data.items[0];
+  const full = (await api('accountant', 'GET', `/accounting/invoices/${inv.id}`)).data;
+  assert.equal(full.lines.length, 3);
+  const sum = (k: string) => Math.round(full.lines.reduce((a: number, l: any) => a + l[k], 0) * 100) / 100;
+  assert.equal(sum('line_total'), full.subtotal); assert.equal(sum('vat'), full.tax);
+  assert.equal(full.lines[1].unit_price, 33.33); assert.equal(full.lines[1].qty, 7);
+  const html = (await api('accountant', 'GET', `/accounting/invoices/${inv.id}/print`)).data.html;
+  for (const l of full.lines) assert.ok(html.includes(l.name.replace(/"/g, '&quot;')), `line ${l.name} printed`);
+  assert.match(html, /الرقم الضريبي/); assert.match(html, /المشتري/);
+  // vendor bill carries the PO lines
+  const po = (await api('warehouse', 'POST', '/purchasing/orders', { vendor_id: 2, lines: [{ product_id: 3, qty: 2, unit_price: 50 }] })).data;
+  await api('warehouse', 'POST', `/purchasing/orders/${po.id}/order`); await api('accountant', 'POST', `/purchasing/orders/${po.id}/receive`);
+  const bill = (await api('accountant', 'GET', `/accounting/invoices?order_ref=${po.number}`)).data.items[0];
+  assert.equal((await api('accountant', 'GET', `/accounting/invoices/${bill.id}`)).data.lines.length, 1);
+});
