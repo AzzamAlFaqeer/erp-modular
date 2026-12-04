@@ -1,6 +1,9 @@
-import { HttpError, docLineFields, docTotals, enumOpts, field, getRecord, patchRecord, priceDocument } from '@erp/core';
+import { HttpError, forbidden, docLineFields, docTotals, enumOpts, field, getRecord, patchRecord, priceDocument } from '@erp/core';
 import type { AppContext, ModuleManifest, ResourceDef } from '@erp/core';
 import type { PurchasingApi } from '@erp/contracts';
+
+/** Purchase orders at or above this total (SAR, VAT included) need approval from an admin or accountant. */
+export const APPROVAL_LIMIT = 10000;
 
 const vendors: ResourceDef = {
   name: 'vendors', table: 'pur_vendors', label: { en: 'Vendor', ar: 'مورّد' },
@@ -25,10 +28,16 @@ const orders: ResourceDef = {
     field('status', 'enum', 'Status', 'الحالة', { readOnly: true, default: 'draft', list: true,
       options: enumOpts(['draft', 'Draft', 'مسودة'], ['ordered', 'Ordered', 'تم الطلب'], ['received', 'Received', 'تم الاستلام'], ['cancelled', 'Cancelled', 'ملغي']) }),
     ...docTotals(),
+    field('approval', 'enum', 'Approval', 'الموافقة', { readOnly: true, default: 'not_required', list: true,
+      options: enumOpts(['not_required', 'Not required', 'غير مطلوبة'], ['pending', 'Pending approval', 'بانتظار الموافقة'], ['approved', 'Approved', 'تمت الموافقة'], ['rejected', 'Rejected', 'مرفوض']) }),
     field('notes', 'text', 'Notes', 'ملاحظات'),
   ],
   lines: { table: 'pur_order_lines', fk: 'order_id', fields: docLineFields() },
   actions: [
+    { key: 'approve', label: { en: 'Approve', ar: 'موافقة' }, method: 'POST', path: '/purchasing/orders/:id/approve',
+      when: { field: 'approval', in: ['pending'] }, style: 'primary' },
+    { key: 'reject', label: { en: 'Reject', ar: 'رفض' }, method: 'POST', path: '/purchasing/orders/:id/reject',
+      when: { field: 'approval', in: ['pending'] }, style: 'danger', confirm: true },
     { key: 'order', label: { en: 'Place order', ar: 'إرسال الطلب' }, method: 'POST', path: '/purchasing/orders/:id/order',
       when: { field: 'status', in: ['draft'] }, style: 'primary' },
     { key: 'receive', label: { en: 'Receive goods', ar: 'استلام البضاعة' }, method: 'POST', path: '/purchasing/orders/:id/receive',
@@ -49,6 +58,8 @@ const orders: ResourceDef = {
         const p = inv.getProduct(id);
         return p && { name: p.name, defaultPrice: p.cost };
       });
+      // Big orders need a manager's sign-off; editing a draft starts the approval over.
+      rec.approval = rec.total >= APPROVAL_LIMIT ? 'pending' : 'not_required';
     },
   },
 };
@@ -65,6 +76,7 @@ export const purchasing: ModuleManifest = {
   label: { en: 'Purchasing', ar: 'المشتريات' },
   dependsOn: ['inventory'],
   roles: ['warehouse', 'accountant'],
+  migrations: ["ALTER TABLE pur_orders ADD COLUMN approval TEXT DEFAULT 'not_required'"],
   menu: [
     { key: 'pur-orders', path: '/purchasing/orders', icon: 'cart', label: { en: 'Purchase orders', ar: 'أوامر الشراء' } },
     { key: 'pur-vendors', path: '/purchasing/vendors', icon: 'store', label: { en: 'Vendors', ar: 'الموردون' } },
@@ -78,7 +90,19 @@ export const purchasing: ModuleManifest = {
   },
   routes(ctx, router) {
     const api = router.scoped('purchasing');
+    const decide = (id: string, role: string | undefined, to: 'approved' | 'rejected') => {
+      if (role !== 'admin' && role !== 'accountant') throw forbidden('Only an admin or accountant can approve purchase orders');
+      const o = getRecord(ctx.db, orders, id);
+      if (o.status !== 'draft' || o.approval !== 'pending') throw new HttpError(409, 'This order is not waiting for approval');
+      patchRecord(ctx.db, 'pur_orders', o.id, { approval: to });
+      return getRecord(ctx.db, orders, o.id);
+    };
+    api.post('/orders/:id/approve', (req) => decide(req.params.id!, req.user?.role, 'approved'));
+    api.post('/orders/:id/reject', (req) => decide(req.params.id!, req.user?.role, 'rejected'));
     api.post('/orders/:id/order', (req) => {
+      const cur = getRecord(ctx.db, orders, req.params.id!);
+      if (cur.approval === 'pending') throw new HttpError(409, 'Needs approval before it can be ordered');
+      if (cur.approval === 'rejected') throw new HttpError(409, 'Approval was rejected; edit the order to ask again');
       setStatus(ctx, req.params.id!, ['draft'], 'ordered');
       return getRecord(ctx.db, orders, req.params.id!);
     });
@@ -97,9 +121,11 @@ export const purchasing: ModuleManifest = {
     });
   },
   kpis(ctx) {
+    const pend = ctx.db.get("SELECT COUNT(*) n FROM pur_orders WHERE approval = 'pending' AND status = 'draft'")!.n;
     const r = ctx.db.get(`SELECT COALESCE(SUM(CASE WHEN status='ordered' THEN 1 END),0) open_po,
       COALESCE(SUM(CASE WHEN status='ordered' THEN total END),0) open_val FROM pur_orders`)!;
-    return [{ key: 'pur.open', label: { en: 'Open purchase orders', ar: 'أوامر شراء مفتوحة' }, value: r.open_po, format: 'int', icon: 'cart' }];
+    return [{ key: 'pur.open', label: { en: 'Open purchase orders', ar: 'أوامر شراء مفتوحة' }, value: r.open_po, format: 'int', icon: 'cart' },
+      { key: 'pur.approvals', label: { en: 'Orders awaiting approval', ar: 'أوامر بانتظار الموافقة' }, value: pend, format: 'int', icon: 'warning' }];
   },
   seed(ctx) {
     const v: [string, string, string, string][] = [

@@ -78,15 +78,19 @@ export function getRecord(db: Db, r: ResourceDef, id: number | string): Row {
 export function patchRecord(db: Db, table: string, id: number, patch: Row) {
   const keys = Object.keys(patch);
   if (keys.length === 0) return;
+  const before = db.audit ? db.get(`SELECT * FROM ${table} WHERE id = ?`, id) ?? null : null;
   db.run(`UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => patch[k]), id);
+  if (db.audit && before) db.audit.log(table, id, 'update', before, { ...before, ...patch });
 }
 
 function insertRow(db: Db, table: string, rec: Row): number {
   const keys = Object.keys(rec);
-  return db.run(
+  const id = db.run(
     `INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`,
     ...keys.map((k) => rec[k]),
   ).id;
+  db.audit?.log(table, id, 'create', null, rec);
+  return id;
 }
 
 function writeLines(ctx: AppContext, r: ResourceDef, id: number, lines: Row[]) {
@@ -193,7 +197,12 @@ export function registerCrud(ctx: AppContext, router: Router, module: string, r:
     const patch: Row = {};
     for (const f of r.fields) patch[f.name] = rec[f.name];
     patchRecord(db, r.table, existing.id, patch);
-    if (r.lines && lines) writeLines(ctx, r, existing.id, lines);
+    if (r.lines && lines) {
+      writeLines(ctx, r, existing.id, lines);
+      const lineKey = (ls: Row[]) => ls.map((l) => `${l.product_id ?? l.name}x${l.qty}@${l.unit_price ?? ''}`).join('; ');
+      const now = getRecord(db, r, existing.id).lines;
+      if (lineKey(existing.lines ?? []) !== lineKey(now)) db.audit?.log(r.table, existing.id, 'update', { lines: lineKey(existing.lines ?? []) }, { lines: lineKey(now) });
+    }
     return getRecord(db, r, existing.id);
   });
 
@@ -204,6 +213,7 @@ export function registerCrud(ctx: AppContext, router: Router, module: string, r:
       if (locked) throw conflict(locked);
       if (r.lines) db.run(`DELETE FROM ${r.lines.table} WHERE ${r.lines.fk} = ?`, existing.id);
       db.run(`DELETE FROM ${r.table} WHERE id = ?`, existing.id);
+      db.audit?.log(r.table, existing.id, 'delete', existing, null);
       return { ok: true };
     });
   }

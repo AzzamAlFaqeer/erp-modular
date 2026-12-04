@@ -1,1 +1,1 @@
-{ "name": "@erp/module-accounting", "version": "1.0.0", "type": "module", "exports": "./src/index.ts" }
+{"name": "@erp/module-accounting", "version": "1.0.0", "type": "module", "exports": {".": "./src/index.ts", "./print": "./src/print.ts"}, "dependencies": {"qrcode-generator": "^2.0.4"}}

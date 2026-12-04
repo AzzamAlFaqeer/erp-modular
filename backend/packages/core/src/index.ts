@@ -11,3 +11,4 @@ export * from './fields.ts';
 export * from './doc.ts';
 export * from './do-driver.ts';
 export * from './csv.ts';
+export * from './audit.ts';

@@ -1,5 +1,6 @@
 import { HttpError, badRequest, enumOpts, field, getRecord, notFound, patchRecord, round2 } from '@erp/core';
 import type { AppContext, ModuleManifest, ResourceDef } from '@erp/core';
+import { invoiceHtml } from './print.ts';
 import type { AccountingApi, JournalEntryInput } from '@erp/contracts';
 
 /** Account codes used by the automatic postings. One place, so a chart change is one edit. */
@@ -128,6 +129,7 @@ export const accounting: ModuleManifest = {
       if (left === 0) ctx.bus.publish('accounting.invoice.paid', { invoiceId: inv.id, number: inv.number, kind: inv.kind, orderNumber: inv.order_ref, amount: inv.total });
       return getRecord(ctx.db, invoices, inv.id);
     });
+    api.get('/invoices/:id/print', (req) => invoiceHtml(getRecord(ctx.db, invoices, req.params.id!)));
     api.get('/reports/trial-balance', () => {
       const rows = balances(ctx);
       return { rows, totalDebit: round2(rows.reduce((s, r) => s + r.debit, 0)), totalCredit: round2(rows.reduce((s, r) => s + r.credit, 0)) };

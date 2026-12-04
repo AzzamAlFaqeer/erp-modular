@@ -92,6 +92,6 @@ test('failed event handler is retried, not lost', async () => {
   const p = (await api('GET', '/dashboard')).data;
   assert.ok(p.kpis.length >= 10);
   const meta = (await api('GET', '/meta')).data;
-  assert.equal(meta.modules.length, 6);
+  assert.equal(meta.modules.length, 7);
 });
 test('done', () => server.close());

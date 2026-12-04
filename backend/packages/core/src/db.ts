@@ -12,8 +12,15 @@ export interface Driver {
   savepoint?(name: string, action: 'begin' | 'release' | 'rollback'): void;
 }
 
+export interface AuditSink {
+  actor: string;
+  log(table: string, id: number, action: 'create' | 'update' | 'delete', before: Row | null, after: Row | null): void;
+}
+
 export class Db {
   driver: Driver;
+  /** Set by the core registry: every write through crud/patchRecord is logged per field. */
+  audit?: AuditSink;
   depth = 0;
   constructor(driver: Driver) {
     this.driver = driver;

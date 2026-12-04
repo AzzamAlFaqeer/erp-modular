@@ -62,6 +62,11 @@ test('load: 600+ operations, invariants hold', async () => {
       const lines = [pick(prods), pick(prods)].map((p) => ({ product_id: p.id, qty: int(5, 30), unit_price: r2(p.cost * (0.9 + rnd() * 0.2)) }));
       const po = await call(T.warehouse!, 'POST', '/purchasing/orders', { vendor_id: pick(vend), lines });
       assert.equal(po.status, 200); bump('po.create');
+      if (po.data.approval === 'pending') {
+        assert.equal((await call(T.warehouse!, 'POST', `/purchasing/orders/${po.data.id}/order`)).status, 409); bump('po.needs_approval');
+        assert.equal((await call(T.warehouse!, 'POST', `/purchasing/orders/${po.data.id}/approve`)).status, 403);
+        assert.equal((await call(T.accountant!, 'POST', `/purchasing/orders/${po.data.id}/approve`)).status, 200);
+      }
       assert.equal((await call(T.warehouse!, 'POST', `/purchasing/orders/${po.data.id}/order`)).status, 200);
       assert.equal((await call(T.accountant!, 'POST', `/purchasing/orders/${po.data.id}/receive`)).status, 200); bump('po.receive');
       for (const l of lines) stock.set(l.product_id, (stock.get(l.product_id) ?? 0) + l.qty);

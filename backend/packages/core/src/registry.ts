@@ -6,6 +6,7 @@ import { Auth, hashPassword } from './auth.ts';
 import type { AuthUser } from './auth.ts';
 import { Router, createApp } from './http.ts';
 import { ensureTables, registerCrud } from './crud.ts';
+import { Audit, auditModule } from './audit.ts';
 import { badRequest, forbidden, unauthorized } from './errors.ts';
 import type { AppContext, ModuleManifest } from './types.ts';
 import type { ServiceMap, ServiceName } from '@erp/contracts';
@@ -47,6 +48,8 @@ function sortByDeps(mods: ModuleManifest[]): ModuleManifest[] {
 export function buildErp(opts: { driver: Driver; modules: ModuleManifest[]; seed?: boolean }): Erp {
   const db = new Db(opts.driver);
   db.exec(CORE_SQL);
+  const audit = new Audit(db);
+  db.audit = audit;
   const bus = new EventBus(db);
   const auth = new Auth(db);
   const router = new Router();
@@ -70,14 +73,19 @@ export function buildErp(opts: { driver: Driver; modules: ModuleManifest[]; seed
     today: () => db.get("SELECT value FROM core_settings WHERE key = 'clock'")?.value ?? new Date().toISOString().slice(0, 10),
   };
 
-  const modules = sortByDeps(opts.modules);
+  const modules = sortByDeps([...opts.modules, auditModule]);
   const roleAccess = new Map(modules.map((m) => [m.name, m.roles]));
 
   for (const m of modules) {
     m.resources.forEach((r) => ensureTables(db, r));
     (m.migrations ?? []).forEach((sql, idx) => {
       if (!db.get('SELECT 1 x FROM core_migrations WHERE module = ? AND idx = ?', m.name, idx)) {
-        db.exec(sql);
+        try {
+          db.exec(sql);
+        } catch (e: any) {
+          // ALTER TABLE ADD COLUMN on a database whose table was just created with the column: nothing to do.
+          if (!/duplicate column/i.test(String(e?.message))) throw e;
+        }
         db.run('INSERT INTO core_migrations (module, idx) VALUES (?, ?)', m.name, idx);
       }
     });
@@ -137,6 +145,7 @@ export function buildErp(opts: { driver: Driver; modules: ModuleManifest[]; seed
   });
 
   const seedAll = () => {
+    audit.actor = 'seed';
     const users: Row[] = [
       { email: 'admin@demo.local', name: 'Demo Admin', role: 'admin' },
       { email: 'sales@demo.local', name: 'Demo Sales', role: 'sales' },
@@ -178,7 +187,11 @@ export function buildErp(opts: { driver: Driver; modules: ModuleManifest[]; seed
   }
 
   const handle = createApp(router, {
-    authenticate: (t) => auth.verify(t),
+    authenticate: (t) => {
+      const u = auth.verify(t);
+      audit.actor = u?.email ?? 'system';
+      return u;
+    },
     canAccess: (u, mod) => u.role === 'admin' || (roleAccess.get(mod) ?? []).includes(u.role),
     runInTx: (fn) => db.tx(fn),
     afterCommit: () => bus.drain(),
