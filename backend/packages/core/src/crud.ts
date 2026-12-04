@@ -1,6 +1,6 @@
 import type { Db, Row } from './db.ts';
 import type { FieldDef } from '@erp/contracts';
-import { HttpError, badRequest, notFound, conflict } from './errors.ts';
+import { HttpError, badRequest, notFound, conflict, forbidden } from './errors.ts';
 import type { AppContext, ResourceDef } from './types.ts';
 import type { Router } from './http.ts';
 import { parseCsv } from './csv.ts';
@@ -104,7 +104,13 @@ function writeLines(ctx: AppContext, r: ResourceDef, id: number, lines: Row[]) {
 }
 
 export function registerCrud(ctx: AppContext, router: Router, module: string, r: ResourceDef) {
-  const api = router.scoped(module);
+  const scoped = router.scoped(module);
+  // Optional per-resource write roles (admin always allowed): reads stay open to the module's roles.
+  const guard = (h: (req: any) => unknown) => (req: any) => {
+    if (r.writeRoles && req.user?.role !== 'admin' && !r.writeRoles.includes(req.user?.role)) throw forbidden(`Only ${['admin', ...r.writeRoles].join(', ')} can change ${r.label.en}`);
+    return h(req);
+  };
+  const api = { get: scoped.get, post: (p: string, h: any) => scoped.post(p, guard(h)), put: (p: string, h: any) => scoped.put(p, guard(h)), del: (p: string, h: any) => scoped.del(p, guard(h)) };
   const base = `/${r.name}`;
   const db = ctx.db;
   const fieldNames = new Set(['id', ...r.fields.map((f) => f.name)]);

@@ -88,3 +88,20 @@ test('invoice print: Arabic HTML with an SVG QR whose ZATCA TLV decodes to the i
   assert.equal(f[3], inv.total.toFixed(2)); assert.equal(f[4], inv.tax.toFixed(2));
   assert.equal((await api('hr', 'GET', `/accounting/invoices/${inv.id}/print`)).status, 403);
 });
+
+test('configurable approval rules: highest matching rule decides, edits are role-guarded', async () => {
+  const rules = (await api('warehouse', 'GET', '/purchasing/approval_rules')).data.items;
+  assert.deepEqual(rules.map((r: any) => [r.min_total, r.approver]), [[10000, 'any'], [50000, 'admin']]);
+  const huge = (await api('warehouse', 'POST', '/purchasing/orders', { vendor_id: 1, lines: [{ product_id: 1, qty: 20, unit_price: 3000 }] })).data;
+  assert.equal(huge.approval, 'pending'); assert.equal(huge.approver, 'admin');
+  assert.equal((await api('accountant', 'POST', `/purchasing/orders/${huge.id}/approve`)).status, 403);
+  assert.equal((await api('admin', 'POST', `/purchasing/orders/${huge.id}/approve`)).data.approval, 'approved');
+  assert.equal((await api('warehouse', 'POST', '/purchasing/approval_rules', { name: 'x', min_total: 1 })).status, 403);
+  assert.equal((await api('accountant', 'POST', '/purchasing/approval_rules', { name: 'x', min_total: 0 })).status, 400);
+  const r1 = rules.find((r: any) => r.min_total === 10000);
+  assert.equal((await api('accountant', 'PUT', `/purchasing/approval_rules/${r1.id}`, { name: r1.name, min_total: 20000, approver: 'any' })).status, 200);
+  const mid = (await api('warehouse', 'POST', '/purchasing/orders', { vendor_id: 1, lines: [{ product_id: 1, qty: 5, unit_price: 3000 }] })).data;
+  assert.equal(mid.approval, 'not_required', '17,250 is below the new 20,000 rule');
+  const log = (await api('admin', 'GET', '/admin/audit?q=min_total')).data.items;
+  assert.ok(log.some((r: any) => r.field === 'min_total' && r.old_value === '10000' && r.new_value === '20000' && r.user_email === 'accountant@demo.local'));
+});

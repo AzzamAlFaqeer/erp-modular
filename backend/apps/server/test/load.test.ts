@@ -65,7 +65,7 @@ test('load: 600+ operations, invariants hold', async () => {
       if (po.data.approval === 'pending') {
         assert.equal((await call(T.warehouse!, 'POST', `/purchasing/orders/${po.data.id}/order`)).status, 409); bump('po.needs_approval');
         assert.equal((await call(T.warehouse!, 'POST', `/purchasing/orders/${po.data.id}/approve`)).status, 403);
-        assert.equal((await call(T.accountant!, 'POST', `/purchasing/orders/${po.data.id}/approve`)).status, 200);
+        assert.equal((await call(po.data.approver === 'admin' ? T.admin! : T.accountant!, 'POST', `/purchasing/orders/${po.data.id}/approve`)).status, 200);
       }
       assert.equal((await call(T.warehouse!, 'POST', `/purchasing/orders/${po.data.id}/order`)).status, 200);
       assert.equal((await call(T.accountant!, 'POST', `/purchasing/orders/${po.data.id}/receive`)).status, 200); bump('po.receive');

@@ -2,8 +2,20 @@ import { HttpError, forbidden, docLineFields, docTotals, enumOpts, field, getRec
 import type { AppContext, ModuleManifest, ResourceDef } from '@erp/core';
 import type { PurchasingApi } from '@erp/contracts';
 
-/** Purchase orders at or above this total (SAR, VAT included) need approval from an admin or accountant. */
-export const APPROVAL_LIMIT = 10000;
+/** Approval rules are data: the matching rule with the highest "from total" decides who must approve. Default seed: 10,000 SAR, admin or accountant. */
+const rules: ResourceDef = {
+  name: 'approval_rules', table: 'pur_approval_rules', label: { en: 'Approval rule', ar: 'قاعدة موافقة' },
+  sort: 'min_total', writeRoles: ['accountant'],
+  fields: [
+    field('name', 'string', 'Name', 'الاسم', { required: true, list: true }),
+    field('min_total', 'money', 'From total (SAR)', 'من إجمالي (ر.س)', { required: true, list: true }),
+    field('approver', 'enum', 'Approved by', 'يعتمدها', { required: true, default: 'any', list: true,
+      options: enumOpts(['any', 'Admin or accountant', 'المدير أو المحاسب'], ['admin', 'Admin only', 'المدير فقط']) }),
+  ],
+  hooks: { validate(rec) { if (Number(rec.min_total) <= 0) throw new HttpError(400, 'From total must be above zero'); } },
+};
+const ruleFor = (ctx: AppContext, total: number) =>
+  ctx.db.get('SELECT * FROM pur_approval_rules WHERE min_total <= ? ORDER BY min_total DESC LIMIT 1', total);
 
 const vendors: ResourceDef = {
   name: 'vendors', table: 'pur_vendors', label: { en: 'Vendor', ar: 'مورّد' },
@@ -59,7 +71,9 @@ const orders: ResourceDef = {
         return p && { name: p.name, defaultPrice: p.cost };
       });
       // Big orders need a manager's sign-off; editing a draft starts the approval over.
-      rec.approval = rec.total >= APPROVAL_LIMIT ? 'pending' : 'not_required';
+      const rule = ruleFor(ctx, rec.total);
+      rec.approval = rule ? 'pending' : 'not_required';
+      rec.approver = rule?.approver ?? null;
     },
   },
 };
@@ -76,12 +90,14 @@ export const purchasing: ModuleManifest = {
   label: { en: 'Purchasing', ar: 'المشتريات' },
   dependsOn: ['inventory'],
   roles: ['warehouse', 'accountant'],
-  migrations: ["ALTER TABLE pur_orders ADD COLUMN approval TEXT DEFAULT 'not_required'"],
+  migrations: ["ALTER TABLE pur_orders ADD COLUMN approval TEXT DEFAULT 'not_required'", 'ALTER TABLE pur_orders ADD COLUMN approver TEXT',
+    `INSERT INTO pur_approval_rules (name, min_total, approver) SELECT 'Default (10,000+)', 10000, 'any' WHERE EXISTS (SELECT 1 FROM pur_orders) AND NOT EXISTS (SELECT 1 FROM pur_approval_rules)`],
   menu: [
     { key: 'pur-orders', path: '/purchasing/orders', icon: 'cart', label: { en: 'Purchase orders', ar: 'أوامر الشراء' } },
+    { key: 'pur-rules', path: '/purchasing/approval_rules', icon: 'edit', label: { en: 'Approval rules', ar: 'قواعد الموافقة' } },
     { key: 'pur-vendors', path: '/purchasing/vendors', icon: 'store', label: { en: 'Vendors', ar: 'الموردون' } },
   ],
-  resources: [orders, vendors],
+  resources: [orders, vendors, rules],
   services(ctx) {
     const api: PurchasingApi = {
       getVendor: (id) => ctx.db.get('SELECT id, name FROM pur_vendors WHERE id = ?', id) as any,
@@ -91,8 +107,9 @@ export const purchasing: ModuleManifest = {
   routes(ctx, router) {
     const api = router.scoped('purchasing');
     const decide = (id: string, role: string | undefined, to: 'approved' | 'rejected') => {
-      if (role !== 'admin' && role !== 'accountant') throw forbidden('Only an admin or accountant can approve purchase orders');
       const o = getRecord(ctx.db, orders, id);
+      const who = o.approver ?? 'any';
+      if (role !== 'admin' && !(who === 'any' && role === 'accountant')) throw forbidden(who === 'admin' ? 'Only an admin can approve this order' : 'Only an admin or accountant can approve purchase orders');
       if (o.status !== 'draft' || o.approval !== 'pending') throw new HttpError(409, 'This order is not waiting for approval');
       patchRecord(ctx.db, 'pur_orders', o.id, { approval: to });
       return getRecord(ctx.db, orders, o.id);
@@ -128,6 +145,7 @@ export const purchasing: ModuleManifest = {
       { key: 'pur.approvals', label: { en: 'Orders awaiting approval', ar: 'أوامر بانتظار الموافقة' }, value: pend, format: 'int', icon: 'warning' }];
   },
   seed(ctx) {
+    ctx.db.run("INSERT INTO pur_approval_rules (name, min_total, approver) VALUES ('Default (10,000+)', 10000, 'any'), ('Very large (50,000+)', 50000, 'admin')");
     const v: [string, string, string, string][] = [
       ['Gulf Electronics Supply', 'orders@gulf-demo.example', '0110000001', 'Riyadh'],
       ['Eastern Furniture House', 'sales@eastern-demo.example', '0130000002', 'Dammam'],

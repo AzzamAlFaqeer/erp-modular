@@ -49,6 +49,8 @@ export interface ResourceDef {
   noDelete?: boolean;
   /** CSV import is offered for plain resources only; documents with lines are excluded. */
   noImport?: boolean;
+  /** If set, only these roles (and admin) may create, change or delete; everyone with module access can read. */
+  writeRoles?: string[];
   actions?: ActionDef[];
   hooks?: ResourceHooks;
 }
