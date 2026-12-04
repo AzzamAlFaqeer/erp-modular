@@ -53,6 +53,7 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
+  <script>window.erpPrint = function (html) { var w = window.open("", "_blank"); if (!w) return false; w.document.open(); w.document.write(html); w.document.close(); setTimeout(function () { w.focus(); w.print(); }, 500); return true; };</script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

@@ -1,3 +1,4 @@
+import 'dart:js_interop';
 import 'package:app_core/app_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,7 +7,25 @@ import 'weekly_chart.dart';
 /// Accounting contributes the financial reports page; invoices, journal and accounts are generic screens.
 final accountingFeature = FeatureModule('accounting', pages: {
   '/accounting/reports': (context) => const ReportsPage(),
+}, recordActions: {
+  '/accounting/invoices': (context, ref, res, rec) => OutlinedButton.icon(
+        icon: const Icon(Icons.print_outlined, size: 18),
+        label: Text(tr(context, 'Print / PDF', 'طباعة / PDF')),
+        onPressed: () async {
+          try {
+            final out = await ref.read(apiProvider).get('/accounting/invoices/${rec['id']}/print');
+            if (!_erpPrint((out['html'] as String).toJS) && context.mounted) {
+              showError(context, tr(context, 'Allow pop-ups to print', 'اسمح بالنوافذ المنبثقة للطباعة'));
+            }
+          } catch (e) {
+            if (context.mounted) showError(context, e);
+          }
+        },
+      ),
 }, dashboard: [(context) => const WeeklyChartCard()]);
+
+@JS('erpPrint')
+external bool _erpPrint(JSString html);
 
 final _report = FutureProvider.autoDispose.family<Map<String, dynamic>, String>((ref, name) async {
   ref.watch(refreshProvider);

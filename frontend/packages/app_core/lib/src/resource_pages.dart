@@ -185,6 +185,7 @@ class ResourceDetailPage extends ConsumerWidget {
                       onPressed: () => _run(context, ref, a),
                       child: Text(a.label.of(ar)))
                   : FilledButton(onPressed: () => _run(context, ref, a), child: Text(a.label.of(ar))),
+            for (final b in ref.watch(featuresProvider).map((f) => f.recordActions[path]).whereType<RecordActionBuilder>()) b(context, ref, res, r),
             if (canEdit)
               OutlinedButton.icon(
                 onPressed: () => ref.read(navProvider.notifier).push(NavEntry('form', path, id)),
