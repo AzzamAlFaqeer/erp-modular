@@ -1,0 +1,11 @@
+import { open, labels, tap } from './lib.mjs';
+const { b, p } = await open('admin');
+p.on('console', m => console.log('console:', m.text().slice(0,200))); p.on('pageerror', e => console.log('pageerror:', String(e).slice(0,300)));
+p.context().on('page', pg => console.log('new page', pg.url()));
+await tap(p, 'الفواتير', 'button');
+await tap(p, 'INV-0001', 'row');
+console.log((await labels(p)).filter(x=>x.includes('PDF')));
+console.log(await p.evaluate(() => typeof window.erpPrint));
+await tap(p, 'PDF', 'button'); await p.waitForTimeout(4000);
+console.log(p.context().pages().length);
+await b.close();

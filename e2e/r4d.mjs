@@ -1,0 +1,12 @@
+import { open, labels, tap } from './lib.mjs';
+const { b, p } = await open('admin');
+await tap(p, 'الفواتير', 'button'); await tap(p, 'INV-0001', 'row');
+const pop = p.context().waitForEvent('page', { timeout: 15000 });
+await tap(p, 'PDF', 'button');
+const w = await pop; await w.waitForTimeout(1200);
+const html = await w.evaluate(() => '<!doctype html>' + document.documentElement.outerHTML);
+const np = await p.context().newPage(); await np.setContent(html);
+await np.setViewportSize({ width: 900, height: 700 }); await np.screenshot({ path: '/tmp/shots/r4-invoice-print.png' });
+await np.pdf({ path: '/tmp/shots/invoice-INV-0001.pdf', format: 'A4' });
+console.log('popup title=', await w.title(), 'svg=', await w.evaluate(() => !!document.querySelector('svg')), 'rtl=', await w.evaluate(() => document.documentElement.dir));
+await b.close();

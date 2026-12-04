@@ -1,0 +1,10 @@
+import { chromium } from 'playwright-core';
+const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const p = await b.newPage({ viewport: { width: 1280, height: 800 } });
+await p.goto('https://erp.alazzamdev.com/', { waitUntil: 'load' });
+await p.waitForTimeout(5000);
+await p.evaluate(() => document.querySelector('flt-semantics-placeholder')?.click());
+await p.waitForTimeout(1500);
+console.log(await p.evaluate(() => [...document.querySelectorAll('flt-semantics')].map(e => (e.getAttribute('role')||'')+':'+(e.getAttribute('aria-label')||e.textContent||'').slice(0,50)).join('\n')));
+await p.screenshot({ path: '/tmp/login.png' });
+await b.close();
