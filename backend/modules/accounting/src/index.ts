@@ -4,7 +4,7 @@ import type { AccountingApi, JournalEntryInput } from '@erp/contracts';
 
 /** Account codes used by the automatic postings. One place, so a chart change is one edit. */
 const A = { cash: '1000', ar: '1200', inventory: '1300', vatIn: '1400', ap: '2000', vatOut: '2100',
-  equity: '3000', revenue: '4000', cogs: '5000', salaries: '6000' };
+  equity: '3000', revenue: '4000', cogs: '5000', shrink: '5100', salaries: '6000' };
 
 const readOnlyLock = () => 'Posted journal entries cannot be changed';
 
@@ -24,7 +24,7 @@ const invoices: ResourceDef = {
   noCreate: true, noDelete: true,
   fields: [
     field('number', 'string', 'Number', 'الرقم', { list: true }),
-    field('kind', 'enum', 'Type', 'النوع', { list: true, options: enumOpts(['customer', 'Customer invoice', 'فاتورة عميل'], ['vendor', 'Vendor bill', 'فاتورة مورّد']) }),
+    field('kind', 'enum', 'Type', 'النوع', { list: true, options: enumOpts(['customer', 'Customer invoice', 'فاتورة عميل'], ['vendor', 'Vendor bill', 'فاتورة مورّد'], ['credit', 'Credit note', 'إشعار دائن']) }),
     field('partner_name', 'string', 'Partner', 'الطرف', { list: true }),
     field('order_ref', 'string', 'Order', 'المرجع', { list: true }),
     field('date', 'date', 'Date', 'التاريخ'),
@@ -95,6 +95,9 @@ export const accounting: ModuleManifest = {
     { key: 'acc-accounts', path: '/accounting/accounts', icon: 'account', label: { en: 'Chart of accounts', ar: 'دليل الحسابات' } },
     { key: 'acc-reports', path: '/accounting/reports', icon: 'chart', label: { en: 'Reports', ar: 'التقارير' } },
   ],
+  // Older databases (the live demo) get the shrinkage account without a reseed.
+  migrations: [`INSERT INTO acc_accounts (code, name, type) SELECT '5100', 'Inventory adjustments (shrinkage)', 'expense'
+    WHERE EXISTS (SELECT 1 FROM acc_accounts) AND NOT EXISTS (SELECT 1 FROM acc_accounts WHERE code = '5100')`],
   resources: [invoices, entries, accounts],
   services(ctx) {
     const api: AccountingApi = { postEntry: (e) => postEntry(ctx, e) };
@@ -134,6 +137,31 @@ export const accounting: ModuleManifest = {
       const t = (xs: any[]) => round2(xs.reduce((s, r) => s + r.balance, 0));
       return { assets, liabilities, equity, currentProfit: pnl, totalAssets: t(assets), totalLiabilities: t(liabilities), totalEquity: round2(t(equity) + pnl) };
     });
+    /** Weekly or monthly summary straight from the journal. ?by=week|month, optional from/to (YYYY-MM-DD). */
+    api.get('/reports/periodic', (req) => {
+      const by = req.query.by === 'month' ? 'month' : 'week';
+      const fmt = by === 'month' ? '%Y-%m' : '%Y-W%W';
+      const from = req.query.from ?? '0000-01-01', to = req.query.to ?? '9999-12-31';
+      const rows = ctx.db.all(`SELECT strftime('${fmt}', e.date) period, MIN(e.date) start, MAX(e.date) end,
+        SUM(CASE WHEN l.account = ? AND e.source NOT LIKE 'sales_return:%' THEN l.credit - l.debit ELSE 0 END) sales,
+        SUM(CASE WHEN l.account = ? AND e.source LIKE 'sales_return:%' THEN l.debit - l.credit ELSE 0 END) returns,
+        SUM(CASE WHEN l.account = ? THEN l.debit - l.credit ELSE 0 END) cogs,
+        SUM(CASE WHEN l.account = ? AND e.source LIKE 'purchase_order:%' THEN l.debit ELSE 0 END) purchases,
+        SUM(CASE WHEN l.account = ? THEN l.debit - l.credit ELSE 0 END) payroll,
+        SUM(CASE WHEN l.account = ? THEN l.debit - l.credit ELSE 0 END) shrink,
+        SUM(CASE WHEN l.account = ? THEN l.debit - l.credit ELSE 0 END) cash_net
+        FROM acc_entries e JOIN acc_entry_lines l ON l.entry_id = e.id
+        WHERE e.date >= ? AND e.date <= ? AND e.source != 'opening' GROUP BY period ORDER BY period`,
+        A.revenue, A.revenue, A.cogs, A.inventory, A.salaries, A.shrink, A.cash, from, to)
+        .map((r) => {
+          const net = round2(r.sales - r.returns), cogs = round2(r.cogs), payroll = round2(r.payroll), shrink = round2(r.shrink);
+          return { period: r.period, start: r.start, end: r.end, sales: round2(r.sales), returns: round2(r.returns), netSales: net,
+            cogs, grossProfit: round2(net - cogs), purchases: round2(r.purchases), payroll, adjustments: shrink, netProfit: round2(net - cogs - payroll - shrink), cashNet: round2(r.cash_net) };
+        });
+      const tot = (k: string) => round2(rows.reduce((s: number, r: any) => s + r[k], 0));
+      return { by, rows, totals: { sales: tot('sales'), returns: tot('returns'), netSales: tot('netSales'), cogs: tot('cogs'),
+        grossProfit: tot('grossProfit'), purchases: tot('purchases'), payroll: tot('payroll'), adjustments: tot('adjustments'), netProfit: tot('netProfit'), cashNet: tot('cashNet') } };
+    });
     void badRequest; void notFound;
   },
   subscriptions(ctx) {
@@ -147,6 +175,25 @@ export const accounting: ModuleManifest = {
       postEntry(ctx, { date: ctx.today(), memo: `Cost of goods ${e.orderNumber}`, source: `sales_order:${e.orderNumber}`,
         lines: [{ account: A.cogs, debit: e.costOfGoods }, { account: A.inventory, credit: e.costOfGoods }] });
     });
+    ctx.bus.subscribe('sales.return.posted', 'accounting.credit-note', (e) => {
+      const number = ctx.nextNumber('CN');
+      ctx.db.run(`INSERT INTO acc_invoices (number, kind, partner_name, order_ref, date, subtotal, tax, total, paid_amount, status) VALUES (?,?,?,?,?,?,?,?,?,'paid')`,
+        number, 'credit', e.customerName, e.orderNumber, ctx.today(), e.subtotal, e.tax, e.total, e.total);
+      postEntry(ctx, { date: ctx.today(), memo: `Credit note ${number} (return ${e.number})`, source: `sales_return:${e.number}`,
+        lines: [{ account: A.revenue, debit: e.subtotal }, ...(e.tax ? [{ account: A.vatOut, debit: e.tax }] : []), { account: A.ar, credit: e.total }] });
+    });
+    ctx.bus.subscribe('inventory.stock.returned', 'accounting.return-cogs', (e) => {
+      if (e.costOfGoods <= 0) return;
+      postEntry(ctx, { date: ctx.today(), memo: `Cost reversal ${e.returnNumber}`, source: `sales_return:${e.returnNumber}`,
+        lines: [{ account: A.inventory, debit: e.costOfGoods }, { account: A.cogs, credit: e.costOfGoods }] });
+    });
+    ctx.bus.subscribe('inventory.stock.adjusted', 'accounting.stock-adjustment', (e) => {
+      const v = Math.abs(e.value);
+      if (v === 0) return;
+      postEntry(ctx, { date: ctx.today(), memo: `Stock adjustment ${e.ref} ${e.note}`.trim(), source: `stock_adjustment:${e.ref}`,
+        lines: e.value < 0 ? [{ account: A.shrink, debit: v }, { account: A.inventory, credit: v }]
+          : [{ account: A.inventory, debit: v }, { account: A.shrink, credit: v }] });
+    });
     ctx.bus.subscribe('purchasing.order.received', 'accounting.vendor-bill', (e) => {
       const bill = createInvoice(ctx, 'vendor', e.vendorName, e.number, e.subtotal, e.tax, e.total);
       postEntry(ctx, { date: ctx.today(), memo: `Vendor bill ${bill.number}`, source: `purchase_order:${e.number}`,
@@ -159,7 +206,7 @@ export const accounting: ModuleManifest = {
   },
   kpis(ctx) {
     const b = Object.fromEntries(balances(ctx).map((r) => [r.code, r.balance]));
-    const profit = round2((b[A.revenue] ?? 0) - (b[A.cogs] ?? 0) - (b[A.salaries] ?? 0));
+    const profit = round2((b[A.revenue] ?? 0) - (b[A.cogs] ?? 0) - (b[A.shrink] ?? 0) - (b[A.salaries] ?? 0));
     return [
       { key: 'acc.cash', label: { en: 'Cash', ar: 'النقد' }, value: b[A.cash] ?? 0, format: 'money', icon: 'wallet' },
       { key: 'acc.ar', label: { en: 'Receivables', ar: 'مستحقات العملاء' }, value: b[A.ar] ?? 0, format: 'money', icon: 'invoice' },
@@ -172,7 +219,7 @@ export const accounting: ModuleManifest = {
       [A.cash, 'Cash and bank', 'asset'], [A.ar, 'Accounts receivable', 'asset'], [A.inventory, 'Inventory', 'asset'],
       [A.vatIn, 'VAT receivable (input)', 'asset'], [A.ap, 'Accounts payable', 'liability'], [A.vatOut, 'VAT payable (output)', 'liability'],
       [A.equity, "Owner's equity", 'equity'], [A.revenue, 'Sales revenue', 'revenue'], [A.cogs, 'Cost of goods sold', 'expense'],
-      [A.salaries, 'Salaries expense', 'expense'],
+      [A.shrink, 'Inventory adjustments (shrinkage)', 'expense'], [A.salaries, 'Salaries expense', 'expense'],
     ];
     for (const [code, name, type] of chart) ctx.db.run('INSERT INTO acc_accounts (code,name,type) VALUES (?,?,?)', code, name, type);
     // Demo opening balances. Stock value equals the inventory demo seed (12x2500 + 25x480 + 40x70 + 60x38 + 8x610 + 3x1250).

@@ -17,7 +17,7 @@ class ReportsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
+      length: 5,
       child: PageFrame(
         scroll: false,
         title: tr(context, 'Financial reports', 'التقارير المالية'),
@@ -27,9 +27,11 @@ class ReportsPage extends StatelessWidget {
               Tab(text: tr(context, 'Trial balance', 'ميزان المراجعة')),
               Tab(text: tr(context, 'Profit and loss', 'الأرباح والخسائر')),
               Tab(text: tr(context, 'Balance sheet', 'الميزانية')),
+              Tab(text: tr(context, 'Weekly', 'أسبوعي')),
+              Tab(text: tr(context, 'Monthly', 'شهري')),
             ]),
             const SizedBox(height: 12),
-            const Expanded(child: TabBarView(children: [_TrialBalance(), _Pnl(), _BalanceSheet()])),
+            const Expanded(child: TabBarView(children: [_TrialBalance(), _Pnl(), _BalanceSheet(), _Periodic('week'), _Periodic('month')])),
           ]),
         ),
       ),
@@ -130,4 +132,37 @@ class _BalanceSheet extends StatelessWidget {
           child: Text('${tr(c, 'Includes current profit', 'يشمل أرباح الفترة')}: ${money(d['currentProfit'], c)}', style: Theme.of(c).textTheme.bodySmall),
         ),
       ]));
+}
+
+class _Periodic extends StatelessWidget {
+  final String by;
+  const _Periodic(this.by);
+  @override
+  Widget build(BuildContext context) => _Async('periodic?by=$by', (c, d) {
+        final cols = <(String, String, String)>[
+          ('sales', 'Sales', 'المبيعات'), ('returns', 'Returns', 'المرتجعات'), ('netSales', 'Net sales', 'صافي المبيعات'),
+          ('cogs', 'Cost of goods', 'تكلفة البضاعة'), ('grossProfit', 'Gross profit', 'مجمل الربح'), ('purchases', 'Purchases', 'المشتريات'),
+          ('payroll', 'Payroll', 'الرواتب'), ('adjustments', 'Adjustments', 'تسويات'), ('netProfit', 'Net profit', 'صافي الربح'),
+        ];
+        DataRow row(String label, Map r, {bool bold = false}) => DataRow(cells: [
+              DataCell(Text(label, style: TextStyle(fontWeight: bold ? FontWeight.w800 : FontWeight.w600))),
+              for (final k in cols) DataCell(Text(money(r[k.$1] ?? 0, c), style: TextStyle(fontWeight: bold ? FontWeight.w800 : FontWeight.w400))),
+            ]);
+        return Card(
+          clipBehavior: Clip.antiAlias,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columns: [
+                DataColumn(label: Text(by == 'week' ? tr(c, 'Week', 'الأسبوع') : tr(c, 'Month', 'الشهر'))),
+                for (final k in cols) DataColumn(label: Text(tr(c, k.$2, k.$3)), numeric: true),
+              ],
+              rows: [
+                for (final r in d['rows']) row('${r['period']}', r),
+                row(tr(c, 'Total', 'الإجمالي'), d['totals'], bold: true),
+              ],
+            ),
+          ),
+        );
+      });
 }

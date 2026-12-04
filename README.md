@@ -66,3 +66,19 @@ Demo logins (password `demo1234`): admin@, sales@, warehouse@, accountant@, hr@ 
 (`apps/worker`), the Flutter web build is served as static assets from the same Worker. Deploy: build Flutter with
 `--dart-define=API_URL=https://erp.alazzamdev.com`, copy `frontend/build/web` into `backend/apps/worker/public`, run `npx wrangler deploy`.
 The storage driver is the only difference between Node (`node:sqlite`) and Cloudflare (`DoDriver`), see `packages/core/src`.
+
+## Database
+
+The live demo runs on a Cloudflare Durable Object with its built-in SQLite database: a real, transactional, server-side SQL database that survives restarts. All SQL goes through a small `Driver` interface (`NodeDriver` for local `node:sqlite`, `DoDriver` for Cloudflare). Cloudflare D1 and free Postgres (Neon, Supabase) are async-only, so moving to them would mean making every module's data access async; the driver interface is where that change would go. See COMPARISON.md.
+
+## Testing
+
+`cd backend && node --test apps/server/test/*.test.ts`
+
+- `flow.test.ts`: 8 focused flow tests.
+- `load.test.ts`: about 850 operations through the real handler (purchases, sales, payments, returns, stock adjustments, payroll, a 70-day simulated clock), checked against an independent model: trial balance and balance sheet balance, stock equals the sum of stock moves, weekly and monthly reports equal the model, receivables and payables equal open invoices, no pending events. It also checks every role against every module, and the demo reset.
+- Run the same file against a deployed instance: `LIVE_URL=https://erp.alazzamdev.com node --test apps/server/test/load.test.ts` (it resets the demo data).
+
+## Demo admin endpoints
+
+`POST /api/admin/reset` wipes and reseeds the demo data. `POST /api/admin/clock {"date":"2026-10-05"}` moves the business date for simulations (`null` clears it). Both are admin only.

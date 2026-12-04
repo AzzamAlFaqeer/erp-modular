@@ -6,7 +6,7 @@ import { Auth, hashPassword } from './auth.ts';
 import type { AuthUser } from './auth.ts';
 import { Router, createApp } from './http.ts';
 import { ensureTables, registerCrud } from './crud.ts';
-import { badRequest, unauthorized } from './errors.ts';
+import { badRequest, forbidden, unauthorized } from './errors.ts';
 import type { AppContext, ModuleManifest } from './types.ts';
 import type { ServiceMap, ServiceName } from '@erp/contracts';
 
@@ -67,7 +67,7 @@ export function buildErp(opts: { driver: Driver; modules: ModuleManifest[]; seed
       const n = db.get('SELECT n FROM core_sequences WHERE prefix = ?', prefix)!.n;
       return `${prefix}-${String(n).padStart(4, '0')}`;
     },
-    today: () => new Date().toISOString().slice(0, 10),
+    today: () => db.get("SELECT value FROM core_settings WHERE key = 'clock'")?.value ?? new Date().toISOString().slice(0, 10),
   };
 
   const modules = sortByDeps(opts.modules);
@@ -135,7 +135,7 @@ export function buildErp(opts: { driver: Driver; modules: ModuleManifest[]; seed
     return { items: db.all('SELECT id, type, status, attempts, last_error, created_at FROM core_events ORDER BY id DESC LIMIT 100') };
   });
 
-  if (opts.seed && !db.get('SELECT 1 x FROM core_users LIMIT 1')) {
+  const seedAll = () => {
     const users: Row[] = [
       { email: 'admin@demo.local', name: 'Demo Admin', role: 'admin' },
       { email: 'sales@demo.local', name: 'Demo Sales', role: 'sales' },
@@ -146,6 +146,33 @@ export function buildErp(opts: { driver: Driver; modules: ModuleManifest[]; seed
     for (const u of users)
       db.run('INSERT INTO core_users (email, name, password_hash, role) VALUES (?,?,?,?)', u.email, u.name, hashPassword('demo1234'), u.role);
     db.tx(() => modules.forEach((m) => m.seed?.(ctx)));
+  };
+  /** Admin tools for the shared demo: wipe every table and re-seed, and move the business date for simulations. */
+  router.add(null, 'POST', '/admin/reset', (req) => {
+    if (req.user?.role !== 'admin') throw forbidden('Admin only');
+    const keep = new Set(['core_migrations']);
+    for (const t of db.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+      if (!keep.has(t.name)) db.run(`DELETE FROM ${t.name}`);
+    if (db.get("SELECT 1 x FROM sqlite_master WHERE name = 'sqlite_sequence'")) db.run('DELETE FROM sqlite_sequence');
+    seedAll();
+    return { ok: true, reset: true };
+  });
+  router.add(null, 'POST', '/admin/clock', (req) => {
+    if (req.user?.role !== 'admin') throw forbidden('Admin only');
+    const d = req.body.date;
+    if (d === null || d === undefined || d === '') db.run("DELETE FROM core_settings WHERE key = 'clock'");
+    else {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d)) || Number.isNaN(Date.parse(String(d)))) throw badRequest('date must be YYYY-MM-DD');
+      db.run("INSERT INTO core_settings (key, value) VALUES ('clock', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", String(d));
+    }
+    return { ok: true, today: ctx.today() };
+  });
+  router.add(null, 'GET', '/admin/users', (req) => {
+    if (req.user?.role !== 'admin') throw forbidden('Admin only');
+    return { items: db.all('SELECT id, email, name, role, active FROM core_users ORDER BY id') };
+  });
+  if (opts.seed && !db.get('SELECT 1 x FROM core_users LIMIT 1')) {
+    seedAll();
     bus.drain();
   }
 

@@ -77,6 +77,7 @@ export const inventory: ModuleManifest = {
       if (!p) throw notFound('Product not found');
       if (p.on_hand + q < 0) throw new HttpError(409, 'Adjustment would make stock negative');
       move(ctx, p.id, q, 'adjust', 'ADJ', note ?? '');
+      ctx.bus.publish('inventory.stock.adjusted', { ref: `ADJ-${p.sku}`, note: note ?? '', value: round2(q * p.cost) });
       return { ok: true, on_hand: round2(p.on_hand + q) };
     });
   },
@@ -91,6 +92,17 @@ export const inventory: ModuleManifest = {
         cogs += l.qty * p.cost;
       }
       ctx.bus.publish('inventory.stock.deducted', { orderNumber: e.number, costOfGoods: round2(cogs) });
+    });
+    // A posted sales return puts the goods back at the current average cost and tells accounting the cost value.
+    ctx.bus.subscribe('sales.return.posted', 'inventory.restock', (e) => {
+      let cogs = 0;
+      for (const l of e.lines) {
+        const p = ctx.db.get('SELECT cost FROM inv_products WHERE id = ?', l.productId);
+        if (!p) continue;
+        move(ctx, l.productId, l.qty, 'in', e.number, `Return of ${e.orderNumber}`);
+        cogs += l.qty * p.cost;
+      }
+      ctx.bus.publish('inventory.stock.returned', { returnNumber: e.number, orderNumber: e.orderNumber, costOfGoods: round2(cogs) });
     });
     // A received purchase brings stock in and updates the weighted-average cost.
     ctx.bus.subscribe('purchasing.order.received', 'inventory.receive', (e) => {

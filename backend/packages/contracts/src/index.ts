@@ -74,6 +74,18 @@ export interface EventMap {
     tax: number;
     total: number;
   };
+  'sales.return.posted': {
+    returnId: number;
+    number: string;
+    orderNumber: string;
+    customerName: string;
+    lines: DocLine[];
+    subtotal: number;
+    tax: number;
+    total: number;
+  };
+  'inventory.stock.returned': { returnNumber: string; orderNumber: string; costOfGoods: number };
+  'inventory.stock.adjusted': { ref: string; note: string; value: number }; // value: signed cost value (negative = loss)
   'sales.order.paid': { orderId: number; number: string };
   'purchasing.order.received': {
     orderId: number;
