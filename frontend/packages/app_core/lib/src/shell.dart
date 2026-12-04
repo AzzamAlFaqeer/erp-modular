@@ -136,7 +136,10 @@ class DashboardPage extends ConsumerWidget {
       child: k.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => ErrorView(e, retry: () => ref.invalidate(kpisProvider)),
-        data: (list) => Wrap(spacing: 14, runSpacing: 14, children: [for (final x in list) KpiCard(x)]),
+        data: (list) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Wrap(spacing: 14, runSpacing: 14, children: [for (final x in list) KpiCard(x)]),
+          for (final f in ref.watch(featuresProvider)) for (final b in f.dashboard) b(context),
+        ]),
       ),
     );
   }

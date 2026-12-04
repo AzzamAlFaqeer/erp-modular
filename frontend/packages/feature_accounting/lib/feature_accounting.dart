@@ -1,11 +1,12 @@
 import 'package:app_core/app_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'weekly_chart.dart';
 
 /// Accounting contributes the financial reports page; invoices, journal and accounts are generic screens.
 final accountingFeature = FeatureModule('accounting', pages: {
   '/accounting/reports': (context) => const ReportsPage(),
-});
+}, dashboard: [(context) => const WeeklyChartCard()]);
 
 final _report = FutureProvider.autoDispose.family<Map<String, dynamic>, String>((ref, name) async {
   ref.watch(refreshProvider);

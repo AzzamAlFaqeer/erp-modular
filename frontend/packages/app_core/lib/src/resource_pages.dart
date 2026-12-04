@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'feature.dart';
 import 'i18n.dart';
 import 'models.dart';
+import 'resource_csv.dart';
 import 'state.dart';
 import 'widgets.dart';
 
@@ -47,6 +48,7 @@ class _ListState extends ConsumerState<ResourceListPage> {
             onSubmitted: (v) => setState(() => q = v.trim()),
           ),
         ),
+        ...csvToolbar(context, ref, res, q),
         for (final t in toolbar) t(context, ref, res),
         if (!res.noCreate)
           FilledButton.icon(
@@ -98,6 +100,29 @@ final _recordProvider = FutureProvider.autoDispose.family<Map<String, dynamic>, 
 
 const _lockedStatuses = {'confirmed', 'paid', 'cancelled', 'ordered', 'received', 'approved', 'rejected'};
 
+/// One-field dialog; returns the trimmed text (may be empty) or null when cancelled.
+Future<String?> _askValue(BuildContext context, String title, String label) {
+  final c = TextEditingController();
+  return showDialog<String>(
+    context: context,
+    builder: (d) => AlertDialog(
+      title: Text(title),
+      content: TextField(
+        key: const Key('prompt-input'),
+        controller: c,
+        autofocus: true,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: InputDecoration(labelText: label),
+        onSubmitted: (_) => Navigator.pop(d, c.text.trim()),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(d), child: Text(tr(d, 'Cancel', 'إلغاء'))),
+        FilledButton(onPressed: () => Navigator.pop(d, c.text.trim()), child: Text(tr(d, 'Confirm', 'تأكيد'))),
+      ],
+    ),
+  );
+}
+
 class ResourceDetailPage extends ConsumerWidget {
   final String path;
   final int id;
@@ -119,8 +144,14 @@ class ResourceDetailPage extends ConsumerWidget {
       );
       if (ok != true) return;
     }
+    Map<String, dynamic>? body;
+    if (a.promptField != null) {
+      final text = await _askValue(context, a.label.of(ar), a.promptLabel!.of(ar));
+      if (text == null) return; // cancelled
+      if (text.isNotEmpty) body = {a.promptField!: num.tryParse(text) ?? text};
+    }
     try {
-      await ref.read(apiProvider).post(a.path.replaceAll(':id', '$id'));
+      await ref.read(apiProvider).post(a.path.replaceAll(':id', '$id'), body);
       ref.read(refreshProvider.notifier).state++;
       if (context.mounted) showOk(context, tr(context, 'Done', 'تم'));
     } catch (e) {
@@ -227,26 +258,33 @@ class _FormState extends ConsumerState<ResourceFormPage> {
   final List<Map<String, dynamic>> lines = [];
   bool loaded = false, saving = false;
 
+  @override
+  void initState() {
+    super.initState();
+    _load(); // never from build: setState during build left the spinner running forever
+  }
+
   Future<void> _load() async {
-    loaded = true;
-    if (widget.id != null) {
+    final mods = await ref.read(metaProvider.future);
+    if (widget.id == null) {
+      // New record: seed the schema defaults so dropdowns start selected and required enums are sent.
+      for (final f in findResource(mods, widget.path)?.fields ?? <FieldMeta>[]) {
+        if (!f.readOnly && f.defaultValue != null) values[f.name] = f.defaultValue;
+      }
+    } else {
       final r = Map<String, dynamic>.from(await ref.read(apiProvider).get('${widget.path}/${widget.id}'));
       values.addAll(r);
       for (final l in (r['lines'] as List? ?? [])) {
         lines.add(Map<String, dynamic>.from(l));
       }
     }
-    if (mounted) setState(() {});
+    if (mounted) setState(() => loaded = true);
   }
 
   @override
   Widget build(BuildContext context) {
     final res = _resource(ref, widget.path);
-    if (res == null) return const Center(child: CircularProgressIndicator());
-    if (!loaded) {
-      _load();
-      return const Center(child: CircularProgressIndicator());
-    }
+    if (res == null || !loaded) return const Center(child: CircularProgressIndicator());
     final ar = isAr(context);
     final editable = res.fields.where((f) => !f.readOnly).toList();
     return PageFrame(

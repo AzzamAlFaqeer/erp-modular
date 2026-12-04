@@ -31,7 +31,7 @@ Color statusColor(String v) => switch (v) {
       'paid' || 'received' || 'approved' || 'active' || 'won' || 'customer' || 'in' => const Color(0xFF16A34A),
       'confirmed' || 'ordered' || 'proposal' || 'negotiation' || 'out' => const Color(0xFF2563EB),
       'draft' || 'new' || 'lead' || 'adjust' => const Color(0xFF64748B),
-      'open' || 'pending' => const Color(0xFFD97706),
+      'open' || 'pending' || 'partial' => const Color(0xFFD97706),
       'cancelled' || 'rejected' || 'lost' || 'terminated' => const Color(0xFFDC2626),
       _ => const Color(0xFF64748B),
     };

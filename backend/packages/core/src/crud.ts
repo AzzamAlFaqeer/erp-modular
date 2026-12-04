@@ -138,13 +138,14 @@ export function registerCrud(ctx: AppContext, router: Router, module: string, r:
       if (table.length < 2) throw badRequest('CSV needs a header row and at least one data row');
       const header = table[0]!.map((h) => h.trim());
       const byName = new Map(r.fields.map((f) => [f.name, f]));
-      const unknown = header.filter((h) => !byName.has(h) || byName.get(h)!.readOnly);
-      if (unknown.length) throw badRequest(`Unknown or read-only column: ${unknown.join(', ')}`);
+      const system = new Set(['id', 'created_at']);
+      const unknown = header.filter((h) => !byName.has(h) && !system.has(h));
+      if (unknown.length) throw badRequest(`Unknown column: ${unknown.join(', ')}`);
       let created = 0;
       table.slice(1).forEach((cells, i) => {
         try {
           const input: Row = {};
-          header.forEach((h, c) => { input[h] = cells[c] ?? ''; });
+          header.forEach((h, c) => { if (byName.has(h)) input[h] = cells[c] ?? ''; });
           const rec = normalize(r.fields, input, true);
           requireFields(r.fields, rec, r.label.en);
           r.hooks?.validate?.(rec, undefined, ctx);

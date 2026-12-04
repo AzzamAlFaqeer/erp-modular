@@ -65,6 +65,10 @@ test('csv import: round trip, all-or-nothing, Row N errors, lines excluded', asy
   assert.equal((await api('GET', '/crm/contacts')).data.total, before.total + 2);
   assert.equal((await api('POST', '/crm/contacts/import', { csv: 'name,nope\nX,1' })).status, 400);
   assert.equal((await api('POST', '/crm/contacts/import', { csv: 'name,kind' })).status, 400);
+  // an export (with id and read-only columns) imports back: system columns are ignored
+  const back = await api('POST', '/crm/contacts/import', { csv: 'id,name,kind,created_at\n99,Exported Back,lead,2020-01-01' });
+  assert.equal(back.data.created, 1);
+  assert.notEqual((await api('GET', '/crm/contacts?q=Exported')).data.items[0].id, 99);
   // documents with lines and no-create resources have no import
   assert.equal((await api('POST', '/sales/orders/import', { csv: 'a\nb' })).status, 404);
   assert.equal((await api('POST', '/accounting/invoices/import', { csv: 'a\nb' })).status, 404);

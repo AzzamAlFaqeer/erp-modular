@@ -14,7 +14,10 @@ class FeatureModule {
 
   /// Extra buttons on a resource list toolbar, keyed by resource path.
   final Map<String, ListToolbarBuilder> listToolbar;
-  const FeatureModule(this.module, {this.pages = const {}, this.listToolbar = const {}});
+
+  /// Extra cards on the dashboard. A builder returns an empty box when the user or the data does not qualify.
+  final List<WidgetBuilder> dashboard;
+  const FeatureModule(this.module, {this.pages = const {}, this.listToolbar = const {}, this.dashboard = const []});
 }
 
 final featuresProvider = Provider<List<FeatureModule>>((ref) => const []);

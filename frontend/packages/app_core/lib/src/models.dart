@@ -24,7 +24,9 @@ class FieldMeta {
   final bool required, readOnly, list;
   final List<EnumOpt> options;
   final RefDef? ref;
-  FieldMeta(this.name, this.type, this.label, this.required, this.readOnly, this.list, this.options, this.ref);
+  /// Seeds a new form so dropdowns and required fields start filled (the server applies the same default).
+  final dynamic defaultValue;
+  FieldMeta(this.name, this.type, this.label, this.required, this.readOnly, this.list, this.options, this.ref, [this.defaultValue]);
   factory FieldMeta.from(Map<String, dynamic> j) => FieldMeta(
         j['name'], j['type'], Label.from(j['label']), j['required'] == true, j['readOnly'] == true, j['list'] == true,
         ((j['options'] ?? []) as List).map((o) => EnumOpt(o['value'], Label.from(o))).toList(),
@@ -32,6 +34,7 @@ class FieldMeta {
             ? null
             : RefDef(j['ref']['path'], j['ref']['label'],
                 Map<String, String>.from((j['ref']['filter'] ?? {}) as Map)),
+        j['default'],
       );
 }
 
@@ -42,10 +45,14 @@ class ActionMeta {
   final List<String> whenIn;
   final String style;
   final bool confirm;
-  ActionMeta(this.key, this.path, this.label, this.whenField, this.whenIn, this.style, this.confirm);
+  /// When set, the client asks for one value (e.g. a payment amount) and sends it as `promptField` in the body.
+  final String? promptField;
+  final Label? promptLabel;
+  ActionMeta(this.key, this.path, this.label, this.whenField, this.whenIn, this.style, this.confirm, [this.promptField, this.promptLabel]);
   factory ActionMeta.from(Map<String, dynamic> j) => ActionMeta(
         j['key'], j['path'], Label.from(j['label']), j['when']?['field'],
-        ((j['when']?['in'] ?? []) as List).cast<String>(), j['style'] ?? 'default', j['confirm'] == true);
+        ((j['when']?['in'] ?? []) as List).cast<String>(), j['style'] ?? 'default', j['confirm'] == true,
+        j['prompt']?['field'], j['prompt'] == null ? null : Label.from(j['prompt']['label']));
   bool visibleFor(Map<String, dynamic> rec) => whenField == null || whenIn.contains(rec[whenField]);
 }
 
@@ -55,15 +62,15 @@ class ResourceMeta {
   final List<FieldMeta> fields;
   final List<FieldMeta> lineFields;
   final List<ActionMeta> actions;
-  final bool noCreate, noDelete;
-  ResourceMeta(this.name, this.path, this.label, this.fields, this.lineFields, this.actions, this.noCreate, this.noDelete);
+  final bool noCreate, noDelete, canImport;
+  ResourceMeta(this.name, this.path, this.label, this.fields, this.lineFields, this.actions, this.noCreate, this.noDelete, [this.canImport = false]);
   bool get hasLines => lineFields.isNotEmpty;
   factory ResourceMeta.from(Map<String, dynamic> j) => ResourceMeta(
         j['name'], j['path'], Label.from(j['label']),
         (j['fields'] as List).map((f) => FieldMeta.from(f)).toList(),
         ((j['lineFields'] ?? []) as List).map((f) => FieldMeta.from(f)).toList(),
         ((j['actions'] ?? []) as List).map((a) => ActionMeta.from(a)).toList(),
-        j['noCreate'] == true, j['noDelete'] == true);
+        j['noCreate'] == true, j['noDelete'] == true, j['canImport'] == true);
 }
 
 class MenuItemMeta {
