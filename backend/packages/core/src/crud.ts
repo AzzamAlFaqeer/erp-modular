@@ -1,8 +1,9 @@
 import type { Db, Row } from './db.ts';
 import type { FieldDef } from '@erp/contracts';
-import { badRequest, notFound, conflict } from './errors.ts';
+import { HttpError, badRequest, notFound, conflict } from './errors.ts';
 import type { AppContext, ResourceDef } from './types.ts';
 import type { Router } from './http.ts';
+import { parseCsv } from './csv.ts';
 
 const sqlType = (f: FieldDef) =>
   ['int', 'ref', 'bool'].includes(f.type) ? 'INTEGER' : ['number', 'money'].includes(f.type) ? 'REAL' : 'TEXT';
@@ -128,6 +129,38 @@ export function registerCrud(ctx: AppContext, router: Router, module: string, r:
   });
 
   api.get(`${base}/:id`, (req) => getRecord(db, r, req.params.id!));
+
+  if (!r.noCreate && !r.noImport && !r.lines) {
+    /** All-or-nothing CSV import: the header row holds field names, every row passes the same checks as the create form.
+     *  The request runs in one transaction, so the first bad row aborts and nothing is saved. */
+    api.post(`${base}/import`, (req) => {
+      const table = parseCsv(String(req.body.csv ?? ''));
+      if (table.length < 2) throw badRequest('CSV needs a header row and at least one data row');
+      const header = table[0]!.map((h) => h.trim());
+      const byName = new Map(r.fields.map((f) => [f.name, f]));
+      const unknown = header.filter((h) => !byName.has(h) || byName.get(h)!.readOnly);
+      if (unknown.length) throw badRequest(`Unknown or read-only column: ${unknown.join(', ')}`);
+      let created = 0;
+      table.slice(1).forEach((cells, i) => {
+        try {
+          const input: Row = {};
+          header.forEach((h, c) => { input[h] = cells[c] ?? ''; });
+          const rec = normalize(r.fields, input, true);
+          requireFields(r.fields, rec, r.label.en);
+          r.hooks?.validate?.(rec, undefined, ctx);
+          r.hooks?.beforeSave?.(rec, undefined, ctx);
+          if (r.numbering) rec[r.numbering.field] = ctx.nextNumber(r.numbering.prefix);
+          const saved = getRecord(db, r, insertRow(db, r.table, rec));
+          r.hooks?.afterCreate?.(saved, ctx);
+          created++;
+        } catch (e: any) {
+          if (e instanceof HttpError) throw new HttpError(e.status, `Row ${i + 2}: ${e.message}`);
+          throw e;
+        }
+      });
+      return { ok: true, created };
+    });
+  }
 
   if (!r.noCreate) {
     api.post(base, (req) => {

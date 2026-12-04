@@ -103,6 +103,8 @@ export interface EventMap {
   };
   'inventory.stock.received': { orderNumber: string; value: number };
   'accounting.invoice.created': { invoiceId: number; number: string; orderNumber: string; total: number };
+  'accounting.payment.registered': { invoiceId: number; number: string; kind: 'customer' | 'vendor'; amount: number; balance: number };
+  /** Fired once, when the invoice is fully settled. */
   'accounting.invoice.paid': { invoiceId: number; number: string; kind: 'customer' | 'vendor'; orderNumber: string; amount: number };
   'crm.customer.created': { customerId: number; name: string };
   'hr.payroll.run': { period: string; gross: number; headcount: number };

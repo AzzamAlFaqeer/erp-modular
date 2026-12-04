@@ -32,11 +32,12 @@ const invoices: ResourceDef = {
     field('tax', 'money', 'VAT', 'الضريبة'),
     field('total', 'money', 'Total', 'الإجمالي', { list: true }),
     field('paid_amount', 'money', 'Paid', 'المدفوع', { list: true }),
-    field('status', 'enum', 'Status', 'الحالة', { list: true, options: enumOpts(['open', 'Open', 'مفتوحة'], ['paid', 'Paid', 'مدفوعة']) }),
+    field('status', 'enum', 'Status', 'الحالة', { list: true, options: enumOpts(['open', 'Open', 'مفتوحة'], ['partial', 'Partially paid', 'مدفوعة جزئياً'], ['paid', 'Paid', 'مدفوعة']) }),
   ],
   actions: [
-    { key: 'pay', label: { en: 'Register full payment', ar: 'تسجيل الدفع كاملاً' }, method: 'POST', path: '/accounting/invoices/:id/pay',
-      when: { field: 'status', in: ['open'] }, style: 'primary', confirm: true },
+    { key: 'pay', label: { en: 'Register payment', ar: 'تسجيل دفعة' }, method: 'POST', path: '/accounting/invoices/:id/pay',
+      when: { field: 'status', in: ['open', 'partial'] }, style: 'primary',
+      prompt: { field: 'amount', label: { en: 'Amount (empty = full balance)', ar: 'المبلغ (فارغ = كامل المتبقي)' } } },
   ],
   hooks: { lockedReason: readOnlyLock },
 };
@@ -107,16 +108,24 @@ export const accounting: ModuleManifest = {
     const api = router.scoped('accounting');
     api.post('/invoices/:id/pay', (req) => {
       const inv = getRecord(ctx.db, invoices, req.params.id!);
-      if (inv.status === 'paid') throw new HttpError(409, 'Already paid');
-      const amount = round2(inv.total - inv.paid_amount);
+      const balance = round2(inv.total - inv.paid_amount);
+      if (inv.status === 'paid' || balance <= 0) throw new HttpError(409, 'Already paid');
+      const raw = req.body.amount;
+      const amount = raw === undefined || raw === null || raw === '' ? balance : Number(raw);
+      if (!Number.isFinite(amount)) throw badRequest('Amount must be a number');
+      if (amount <= 0) throw badRequest('Amount must be greater than zero');
+      if (round2(amount) > balance) throw badRequest(`Amount ${raw} is more than the balance ${balance}`);
+      const pay = round2(amount);
       const isCust = inv.kind === 'customer';
       postEntry(ctx, {
         date: ctx.today(), memo: `Payment ${inv.number}`, source: `payment:${inv.number}`,
-        lines: isCust ? [{ account: A.cash, debit: amount }, { account: A.ar, credit: amount }]
-          : [{ account: A.ap, debit: amount }, { account: A.cash, credit: amount }],
+        lines: isCust ? [{ account: A.cash, debit: pay }, { account: A.ar, credit: pay }]
+          : [{ account: A.ap, debit: pay }, { account: A.cash, credit: pay }],
       });
-      patchRecord(ctx.db, 'acc_invoices', inv.id, { paid_amount: inv.total, status: 'paid' });
-      ctx.bus.publish('accounting.invoice.paid', { invoiceId: inv.id, number: inv.number, kind: inv.kind, orderNumber: inv.order_ref, amount });
+      const left = round2(balance - pay);
+      patchRecord(ctx.db, 'acc_invoices', inv.id, { paid_amount: round2(inv.paid_amount + pay), status: left === 0 ? 'paid' : 'partial' });
+      ctx.bus.publish('accounting.payment.registered', { invoiceId: inv.id, number: inv.number, kind: inv.kind, amount: pay, balance: left });
+      if (left === 0) ctx.bus.publish('accounting.invoice.paid', { invoiceId: inv.id, number: inv.number, kind: inv.kind, orderNumber: inv.order_ref, amount: inv.total });
       return getRecord(ctx.db, invoices, inv.id);
     });
     api.get('/reports/trial-balance', () => {

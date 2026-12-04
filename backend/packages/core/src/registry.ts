@@ -117,6 +117,7 @@ export function buildErp(opts: { driver: Driver; modules: ModuleManifest[]; seed
           actions: r.actions ?? [],
           noCreate: !!r.noCreate,
           noDelete: !!r.noDelete,
+          canImport: !r.noCreate && !r.noImport && !r.lines,
         })),
       })),
     };

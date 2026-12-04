@@ -22,6 +22,8 @@ export interface ActionDef {
   when?: { field: string; in: string[] };
   style?: 'primary' | 'danger' | 'default';
   confirm?: boolean;
+  /** Ask for one value before calling (e.g. a payment amount); sent in the POST body under `field`. Empty = omit. */
+  prompt?: { field: string; label: { en: string; ar: string } };
 }
 
 export interface ResourceHooks {
@@ -45,6 +47,8 @@ export interface ResourceDef {
   lines?: { table: string; fk: string; fields: FieldDef[] };
   noCreate?: boolean;
   noDelete?: boolean;
+  /** CSV import is offered for plain resources only; documents with lines are excluded. */
+  noImport?: boolean;
   actions?: ActionDef[];
   hooks?: ResourceHooks;
 }
