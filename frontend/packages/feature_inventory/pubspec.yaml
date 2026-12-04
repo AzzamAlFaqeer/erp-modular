@@ -1,0 +1,12 @@
+name: feature_inventory
+description: inventory feature module for the ERP shell. Depends only on app_core.
+version: 1.0.0
+publish_to: none
+environment:
+  sdk: ^3.5.0
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^2.5.1
+  app_core:
+    path: ../app_core

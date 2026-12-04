@@ -1,0 +1,176 @@
+import type { Db, Row } from './db.ts';
+import type { FieldDef } from '@erp/contracts';
+import { badRequest, notFound, conflict } from './errors.ts';
+import type { AppContext, ResourceDef } from './types.ts';
+import type { Router } from './http.ts';
+
+const sqlType = (f: FieldDef) =>
+  ['int', 'ref', 'bool'].includes(f.type) ? 'INTEGER' : ['number', 'money'].includes(f.type) ? 'REAL' : 'TEXT';
+
+const cols = (fields: FieldDef[]) => fields.map((f) => `${f.name} ${sqlType(f)}`).join(', ');
+
+/** Tables for plain resources are generated from their field definitions: one source of truth. */
+export function ensureTables(db: Db, r: ResourceDef) {
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS ${r.table} (id INTEGER PRIMARY KEY AUTOINCREMENT, ${cols(r.fields)}, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  );
+  if (r.numbering) db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_${r.table}_${r.numbering.field} ON ${r.table}(${r.numbering.field})`);
+  if (r.lines) {
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS ${r.lines.table} (id INTEGER PRIMARY KEY AUTOINCREMENT, ${r.lines.fk} INTEGER NOT NULL, ${cols(r.lines.fields)})`,
+    );
+    db.exec(`CREATE INDEX IF NOT EXISTS ix_${r.lines.table}_fk ON ${r.lines.table}(${r.lines.fk})`);
+  }
+}
+
+function coerce(f: FieldDef, v: any): any {
+  if (v === undefined) return undefined;
+  if (v === null || v === '') return null;
+  switch (f.type) {
+    case 'int':
+    case 'ref':
+    case 'number':
+    case 'money': {
+      const n = Number(v);
+      if (!Number.isFinite(n)) throw badRequest(`${f.name} must be a number`);
+      return f.type === 'money' ? Math.round(n * 100) / 100 : n;
+    }
+    case 'bool':
+      return v === true || v === 1 || v === '1' || v === 'true' ? 1 : 0;
+    case 'enum':
+      if (!f.options?.some((o) => o.value === v)) throw badRequest(`${f.name} has an invalid value`);
+      return String(v);
+    default:
+      return String(v);
+  }
+}
+
+/** Keep only writable fields from client input, coerced; apply defaults on create. */
+export function normalize(fields: FieldDef[], input: Row, creating: boolean): Row {
+  const out: Row = {};
+  for (const f of fields) {
+    if (f.readOnly) {
+      if (creating && f.default !== undefined) out[f.name] = f.default;
+      continue;
+    }
+    let v = coerce(f, input[f.name]);
+    if (v === undefined && creating) v = f.default ?? null;
+    if (v !== undefined) out[f.name] = v;
+  }
+  return out;
+}
+
+function requireFields(fields: FieldDef[], rec: Row, what: string) {
+  for (const f of fields) {
+    if (f.required && !f.readOnly && (rec[f.name] === null || rec[f.name] === undefined))
+      throw badRequest(`${what}: ${f.label.en} is required`);
+  }
+}
+
+export function getRecord(db: Db, r: ResourceDef, id: number | string): Row {
+  const rec = db.get(`SELECT * FROM ${r.table} WHERE id = ?`, id);
+  if (!rec) throw notFound(`${r.label.en} not found`);
+  if (r.lines) rec.lines = db.all(`SELECT * FROM ${r.lines.table} WHERE ${r.lines.fk} = ? ORDER BY id`, id);
+  return rec;
+}
+
+export function patchRecord(db: Db, table: string, id: number, patch: Row) {
+  const keys = Object.keys(patch);
+  if (keys.length === 0) return;
+  db.run(`UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => patch[k]), id);
+}
+
+function insertRow(db: Db, table: string, rec: Row): number {
+  const keys = Object.keys(rec);
+  return db.run(
+    `INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`,
+    ...keys.map((k) => rec[k]),
+  ).id;
+}
+
+function writeLines(ctx: AppContext, r: ResourceDef, id: number, lines: Row[]) {
+  const L = r.lines!;
+  ctx.db.run(`DELETE FROM ${L.table} WHERE ${L.fk} = ?`, id);
+  for (const raw of lines) {
+    const line = normalize(L.fields, raw, true);
+    requireFields(L.fields, line, 'Line');
+    insertRow(ctx.db, L.table, { ...line, [L.fk]: id });
+  }
+}
+
+export function registerCrud(ctx: AppContext, router: Router, module: string, r: ResourceDef) {
+  const api = router.scoped(module);
+  const base = `/${r.name}`;
+  const db = ctx.db;
+  const fieldNames = new Set(['id', ...r.fields.map((f) => f.name)]);
+
+  api.get(base, (req) => {
+    const where: string[] = [];
+    const params: any[] = [];
+    for (const [k, v] of Object.entries(req.query)) {
+      if (fieldNames.has(k)) {
+        where.push(`${k} = ?`);
+        params.push(v);
+      }
+    }
+    if (req.query.q && r.searchable?.length) {
+      where.push('(' + r.searchable.map((c) => `${c} LIKE ?`).join(' OR ') + ')');
+      for (const _ of r.searchable) params.push(`%${req.query.q}%`);
+    }
+    const sortCol = fieldNames.has(req.query.sort ?? '') ? req.query.sort : (r.sort ?? 'id');
+    const dir = (req.query.dir ?? (r.sort ? 'asc' : 'desc')).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const limit = Math.min(Number(req.query.limit ?? 50) || 50, 500);
+    const offset = Number(req.query.offset ?? 0) || 0;
+    const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = db.get(`SELECT COUNT(*) c FROM ${r.table} ${w}`, ...params)!.c;
+    const items = db.all(`SELECT * FROM ${r.table} ${w} ORDER BY ${sortCol} ${dir} LIMIT ? OFFSET ?`, ...params, limit, offset);
+    return { items, total };
+  });
+
+  api.get(`${base}/:id`, (req) => getRecord(db, r, req.params.id!));
+
+  if (!r.noCreate) {
+    api.post(base, (req) => {
+      const rec = normalize(r.fields, req.body, true);
+      const lines = r.lines ? (Array.isArray(req.body.lines) ? req.body.lines : []) : undefined;
+      requireFields(r.fields, rec, r.label.en);
+      r.hooks?.validate?.(rec, lines, ctx);
+      r.hooks?.beforeSave?.(rec, lines, ctx);
+      if (r.numbering) rec[r.numbering.field] = ctx.nextNumber(r.numbering.prefix);
+      const id = insertRow(db, r.table, rec);
+      if (r.lines && lines) writeLines(ctx, r, id, lines);
+      const saved = getRecord(db, r, id);
+      r.hooks?.afterCreate?.(saved, ctx);
+      return saved;
+    });
+  }
+
+  api.put(`${base}/:id`, (req) => {
+    const existing = getRecord(db, r, req.params.id!);
+    const locked = r.hooks?.lockedReason?.(existing);
+    if (locked) throw conflict(locked);
+    const input = normalize(r.fields, req.body, false);
+    const rec = { ...existing, ...input };
+    delete rec.lines;
+    const lines = r.lines && Array.isArray(req.body.lines) ? req.body.lines : undefined;
+    requireFields(r.fields, rec, r.label.en);
+    r.hooks?.validate?.(rec, lines ?? existing.lines, ctx, existing);
+    r.hooks?.beforeSave?.(rec, lines ?? existing.lines, ctx, existing);
+    const patch: Row = {};
+    for (const f of r.fields) patch[f.name] = rec[f.name];
+    patchRecord(db, r.table, existing.id, patch);
+    if (r.lines && lines) writeLines(ctx, r, existing.id, lines);
+    return getRecord(db, r, existing.id);
+  });
+
+  if (!r.noDelete) {
+    api.del(`${base}/:id`, (req) => {
+      const existing = getRecord(db, r, req.params.id!);
+      const locked = r.hooks?.lockedReason?.(existing);
+      if (locked) throw conflict(locked);
+      if (r.lines) db.run(`DELETE FROM ${r.lines.table} WHERE ${r.lines.fk} = ?`, existing.id);
+      db.run(`DELETE FROM ${r.table} WHERE id = ?`, existing.id);
+      return { ok: true };
+    });
+  }
+}

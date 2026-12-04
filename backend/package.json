@@ -1,0 +1,12 @@
+{
+  "name": "erp-backend",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "modules/*", "apps/*"],
+  "scripts": {
+    "start": "node apps/server/src/main.ts",
+    "test": "node --test apps/server/test/*.test.ts",
+    "lint:boundaries": "node tools/check-boundaries.mjs"
+  },
+  "engines": { "node": ">=22.18" }
+}

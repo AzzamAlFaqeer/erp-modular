@@ -1,0 +1,15 @@
+name: app_core
+description: Shared Flutter core for the ERP (API client, auth, i18n, schema-driven screens).
+version: 1.0.0
+publish_to: none
+environment:
+  sdk: ^3.5.0
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  http: ^1.2.0
+  flutter_riverpod: ^2.5.1
+  google_fonts: ^6.2.1
+  intl: any

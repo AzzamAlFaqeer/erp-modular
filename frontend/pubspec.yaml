@@ -1,0 +1,25 @@
+name: erp_app
+description: Modular ERP front end (Flutter web). MVP.
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: ^3.5.0
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_riverpod: ^2.5.1
+  app_core:
+    path: packages/app_core
+  feature_accounting:
+    path: packages/feature_accounting
+  feature_hr:
+    path: packages/feature_hr
+  feature_inventory:
+    path: packages/feature_inventory
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true

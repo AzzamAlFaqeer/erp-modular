@@ -1,0 +1,182 @@
+import { HttpError, badRequest, enumOpts, field, getRecord, notFound, patchRecord, round2 } from '@erp/core';
+import type { AppContext, ModuleManifest, ResourceDef } from '@erp/core';
+import type { AccountingApi, JournalEntryInput } from '@erp/contracts';
+
+/** Account codes used by the automatic postings. One place, so a chart change is one edit. */
+const A = { cash: '1000', ar: '1200', inventory: '1300', vatIn: '1400', ap: '2000', vatOut: '2100',
+  equity: '3000', revenue: '4000', cogs: '5000', salaries: '6000' };
+
+const readOnlyLock = () => 'Posted journal entries cannot be changed';
+
+const accounts: ResourceDef = {
+  name: 'accounts', table: 'acc_accounts', label: { en: 'Account', ar: 'حساب' }, sort: 'code', searchable: ['code', 'name'],
+  fields: [
+    field('code', 'string', 'Code', 'الرمز', { required: true, list: true }),
+    field('name', 'string', 'Name', 'الاسم', { required: true, list: true }),
+    field('type', 'enum', 'Type', 'النوع', { required: true, list: true,
+      options: enumOpts(['asset', 'Asset', 'أصول'], ['liability', 'Liability', 'خصوم'], ['equity', 'Equity', 'حقوق ملكية'], ['revenue', 'Revenue', 'إيرادات'], ['expense', 'Expense', 'مصروفات']) }),
+  ],
+  noDelete: true,
+};
+
+const invoices: ResourceDef = {
+  name: 'invoices', table: 'acc_invoices', label: { en: 'Invoice / Bill', ar: 'فاتورة' }, searchable: ['number', 'partner_name', 'order_ref'],
+  noCreate: true, noDelete: true,
+  fields: [
+    field('number', 'string', 'Number', 'الرقم', { list: true }),
+    field('kind', 'enum', 'Type', 'النوع', { list: true, options: enumOpts(['customer', 'Customer invoice', 'فاتورة عميل'], ['vendor', 'Vendor bill', 'فاتورة مورّد']) }),
+    field('partner_name', 'string', 'Partner', 'الطرف', { list: true }),
+    field('order_ref', 'string', 'Order', 'المرجع', { list: true }),
+    field('date', 'date', 'Date', 'التاريخ'),
+    field('subtotal', 'money', 'Subtotal', 'قبل الضريبة'),
+    field('tax', 'money', 'VAT', 'الضريبة'),
+    field('total', 'money', 'Total', 'الإجمالي', { list: true }),
+    field('paid_amount', 'money', 'Paid', 'المدفوع', { list: true }),
+    field('status', 'enum', 'Status', 'الحالة', { list: true, options: enumOpts(['open', 'Open', 'مفتوحة'], ['paid', 'Paid', 'مدفوعة']) }),
+  ],
+  actions: [
+    { key: 'pay', label: { en: 'Register full payment', ar: 'تسجيل الدفع كاملاً' }, method: 'POST', path: '/accounting/invoices/:id/pay',
+      when: { field: 'status', in: ['open'] }, style: 'primary', confirm: true },
+  ],
+  hooks: { lockedReason: readOnlyLock },
+};
+
+const entries: ResourceDef = {
+  name: 'journal', table: 'acc_entries', label: { en: 'Journal entry', ar: 'قيد يومية' }, searchable: ['memo', 'source'],
+  noCreate: true, noDelete: true,
+  fields: [
+    field('date', 'date', 'Date', 'التاريخ', { list: true }),
+    field('memo', 'string', 'Memo', 'البيان', { list: true }),
+    field('source', 'string', 'Source', 'المصدر', { list: true }),
+  ],
+  lines: { table: 'acc_entry_lines', fk: 'entry_id', fields: [
+    field('account', 'string', 'Account', 'الحساب'),
+    field('debit', 'money', 'Debit', 'مدين'),
+    field('credit', 'money', 'Credit', 'دائن'),
+  ] },
+  hooks: { lockedReason: readOnlyLock },
+};
+
+function postEntry(ctx: AppContext, e: JournalEntryInput): number {
+  const dr = round2(e.lines.reduce((s, l) => s + (l.debit ?? 0), 0));
+  const cr = round2(e.lines.reduce((s, l) => s + (l.credit ?? 0), 0));
+  if (dr !== cr || dr === 0) throw new HttpError(500, `Unbalanced journal entry (${dr} vs ${cr}) for ${e.source}`);
+  for (const l of e.lines)
+    if (!ctx.db.get('SELECT 1 x FROM acc_accounts WHERE code = ?', l.account)) throw new HttpError(500, `Unknown account ${l.account}`);
+  const id = ctx.db.run('INSERT INTO acc_entries (date, memo, source) VALUES (?,?,?)', e.date, e.memo, e.source).id;
+  for (const l of e.lines)
+    ctx.db.run('INSERT INTO acc_entry_lines (entry_id, account, debit, credit) VALUES (?,?,?,?)', id, l.account, l.debit ?? 0, l.credit ?? 0);
+  return id;
+}
+
+function createInvoice(ctx: AppContext, kind: 'customer' | 'vendor', partner: string, orderRef: string, subtotal: number, tax: number, total: number) {
+  const number = ctx.nextNumber(kind === 'customer' ? 'INV' : 'BILL');
+  const id = ctx.db.run(
+    `INSERT INTO acc_invoices (number, kind, partner_name, order_ref, date, subtotal, tax, total, paid_amount, status) VALUES (?,?,?,?,?,?,?,?,0,'open')`,
+    number, kind, partner, orderRef, ctx.today(), subtotal, tax, total).id;
+  ctx.bus.publish('accounting.invoice.created', { invoiceId: id, number, orderNumber: orderRef, total });
+  return { id, number };
+}
+
+function balances(ctx: AppContext) {
+  return ctx.db.all(`SELECT a.code, a.name, a.type, COALESCE(SUM(l.debit),0) debit, COALESCE(SUM(l.credit),0) credit
+    FROM acc_accounts a LEFT JOIN acc_entry_lines l ON l.account = a.code GROUP BY a.code ORDER BY a.code`)
+    .map((r) => ({ ...r, balance: round2(['asset', 'expense'].includes(r.type) ? r.debit - r.credit : r.credit - r.debit) }));
+}
+
+export const accounting: ModuleManifest = {
+  name: 'accounting',
+  label: { en: 'Accounting', ar: 'المحاسبة' },
+  dependsOn: [],
+  roles: ['accountant'],
+  menu: [
+    { key: 'acc-invoices', path: '/accounting/invoices', icon: 'invoice', label: { en: 'Invoices & bills', ar: 'الفواتير' } },
+    { key: 'acc-journal', path: '/accounting/journal', icon: 'book', label: { en: 'Journal', ar: 'قيود اليومية' } },
+    { key: 'acc-accounts', path: '/accounting/accounts', icon: 'account', label: { en: 'Chart of accounts', ar: 'دليل الحسابات' } },
+    { key: 'acc-reports', path: '/accounting/reports', icon: 'chart', label: { en: 'Reports', ar: 'التقارير' } },
+  ],
+  resources: [invoices, entries, accounts],
+  services(ctx) {
+    const api: AccountingApi = { postEntry: (e) => postEntry(ctx, e) };
+    ctx.services.register('accounting', api);
+  },
+  routes(ctx, router) {
+    const api = router.scoped('accounting');
+    api.post('/invoices/:id/pay', (req) => {
+      const inv = getRecord(ctx.db, invoices, req.params.id!);
+      if (inv.status === 'paid') throw new HttpError(409, 'Already paid');
+      const amount = round2(inv.total - inv.paid_amount);
+      const isCust = inv.kind === 'customer';
+      postEntry(ctx, {
+        date: ctx.today(), memo: `Payment ${inv.number}`, source: `payment:${inv.number}`,
+        lines: isCust ? [{ account: A.cash, debit: amount }, { account: A.ar, credit: amount }]
+          : [{ account: A.ap, debit: amount }, { account: A.cash, credit: amount }],
+      });
+      patchRecord(ctx.db, 'acc_invoices', inv.id, { paid_amount: inv.total, status: 'paid' });
+      ctx.bus.publish('accounting.invoice.paid', { invoiceId: inv.id, number: inv.number, kind: inv.kind, orderNumber: inv.order_ref, amount });
+      return getRecord(ctx.db, invoices, inv.id);
+    });
+    api.get('/reports/trial-balance', () => {
+      const rows = balances(ctx);
+      return { rows, totalDebit: round2(rows.reduce((s, r) => s + r.debit, 0)), totalCredit: round2(rows.reduce((s, r) => s + r.credit, 0)) };
+    });
+    api.get('/reports/pnl', () => {
+      const rows = balances(ctx);
+      const rev = rows.filter((r) => r.type === 'revenue'), exp = rows.filter((r) => r.type === 'expense');
+      const revenue = round2(rev.reduce((s, r) => s + r.balance, 0)), expenses = round2(exp.reduce((s, r) => s + r.balance, 0));
+      return { revenue: rev, expenses: exp, totalRevenue: revenue, totalExpenses: expenses, netProfit: round2(revenue - expenses) };
+    });
+    api.get('/reports/balance-sheet', () => {
+      const rows = balances(ctx);
+      const pick = (t: string) => rows.filter((r) => r.type === t);
+      const assets = pick('asset'), liabilities = pick('liability'), equity = pick('equity');
+      const pnl = round2(rows.filter((r) => r.type === 'revenue').reduce((s, r) => s + r.balance, 0) - rows.filter((r) => r.type === 'expense').reduce((s, r) => s + r.balance, 0));
+      const t = (xs: any[]) => round2(xs.reduce((s, r) => s + r.balance, 0));
+      return { assets, liabilities, equity, currentProfit: pnl, totalAssets: t(assets), totalLiabilities: t(liabilities), totalEquity: round2(t(equity) + pnl) };
+    });
+    void badRequest; void notFound;
+  },
+  subscriptions(ctx) {
+    ctx.bus.subscribe('sales.order.confirmed', 'accounting.sales-invoice', (e) => {
+      const inv = createInvoice(ctx, 'customer', e.customerName, e.number, e.subtotal, e.tax, e.total);
+      postEntry(ctx, { date: ctx.today(), memo: `Invoice ${inv.number}`, source: `sales_order:${e.number}`,
+        lines: [{ account: A.ar, debit: e.total }, { account: A.revenue, credit: e.subtotal }, ...(e.tax ? [{ account: A.vatOut, credit: e.tax }] : [])] });
+    });
+    ctx.bus.subscribe('inventory.stock.deducted', 'accounting.cogs', (e) => {
+      if (e.costOfGoods <= 0) return;
+      postEntry(ctx, { date: ctx.today(), memo: `Cost of goods ${e.orderNumber}`, source: `sales_order:${e.orderNumber}`,
+        lines: [{ account: A.cogs, debit: e.costOfGoods }, { account: A.inventory, credit: e.costOfGoods }] });
+    });
+    ctx.bus.subscribe('purchasing.order.received', 'accounting.vendor-bill', (e) => {
+      const bill = createInvoice(ctx, 'vendor', e.vendorName, e.number, e.subtotal, e.tax, e.total);
+      postEntry(ctx, { date: ctx.today(), memo: `Vendor bill ${bill.number}`, source: `purchase_order:${e.number}`,
+        lines: [{ account: A.inventory, debit: e.subtotal }, ...(e.tax ? [{ account: A.vatIn, debit: e.tax }] : []), { account: A.ap, credit: e.total }] });
+    });
+    ctx.bus.subscribe('hr.payroll.run', 'accounting.payroll', (e) => {
+      postEntry(ctx, { date: ctx.today(), memo: `Payroll ${e.period}`, source: `payroll:${e.period}`,
+        lines: [{ account: A.salaries, debit: e.gross }, { account: A.cash, credit: e.gross }] });
+    });
+  },
+  kpis(ctx) {
+    const b = Object.fromEntries(balances(ctx).map((r) => [r.code, r.balance]));
+    const profit = round2((b[A.revenue] ?? 0) - (b[A.cogs] ?? 0) - (b[A.salaries] ?? 0));
+    return [
+      { key: 'acc.cash', label: { en: 'Cash', ar: 'النقد' }, value: b[A.cash] ?? 0, format: 'money', icon: 'wallet' },
+      { key: 'acc.ar', label: { en: 'Receivables', ar: 'مستحقات العملاء' }, value: b[A.ar] ?? 0, format: 'money', icon: 'invoice' },
+      { key: 'acc.ap', label: { en: 'Payables', ar: 'مستحقات الموردين' }, value: b[A.ap] ?? 0, format: 'money', icon: 'invoice' },
+      { key: 'acc.profit', label: { en: 'Net profit', ar: 'صافي الربح' }, value: profit, format: 'money', icon: 'chart' },
+    ];
+  },
+  seed(ctx) {
+    const chart: [string, string, string][] = [
+      [A.cash, 'Cash and bank', 'asset'], [A.ar, 'Accounts receivable', 'asset'], [A.inventory, 'Inventory', 'asset'],
+      [A.vatIn, 'VAT receivable (input)', 'asset'], [A.ap, 'Accounts payable', 'liability'], [A.vatOut, 'VAT payable (output)', 'liability'],
+      [A.equity, "Owner's equity", 'equity'], [A.revenue, 'Sales revenue', 'revenue'], [A.cogs, 'Cost of goods sold', 'expense'],
+      [A.salaries, 'Salaries expense', 'expense'],
+    ];
+    for (const [code, name, type] of chart) ctx.db.run('INSERT INTO acc_accounts (code,name,type) VALUES (?,?,?)', code, name, type);
+    // Demo opening balances. Stock value equals the inventory demo seed (12x2500 + 25x480 + 40x70 + 60x38 + 8x610 + 3x1250).
+    postEntry(ctx, { date: ctx.today(), memo: 'Opening balances (demo data)', source: 'opening',
+      lines: [{ account: A.cash, debit: 200000 }, { account: A.inventory, debit: 55710 }, { account: A.equity, credit: 255710 }] });
+  },
+};
