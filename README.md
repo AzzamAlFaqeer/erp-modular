@@ -4,11 +4,23 @@ A modular-monolith ERP with a Flutter web front end. Six modules: **CRM, Sales, 
 This is a working MVP built to show the architecture and the cross-module flows. It is not a replacement for SAP or Odoo.
 All data is demo data.
 
+## Demo
+[Watch the demo video](docs/erp-demo.mp4) (silent screen recording of the Arabic RTL web app, about 4 minutes, 2.7 MB). Everything shown is demo data. The app is a working MVP, not a production ERP.
+
+| Dashboard | Stock transfer between warehouses |
+|---|---|
+| ![Dashboard](docs/screenshots/dashboard.png) | ![Stock transfer](docs/screenshots/stock-transfer.png) |
+| **AI purchase-receipt scan, editable review** | **Foreign-currency invoice** |
+| ![AI receipt review](docs/screenshots/ai-receipt-review.png) | ![Multi-currency](docs/screenshots/multi-currency.png) |
+
+Not covered by the demo or the app: ZATCA Phase 2 e-invoicing and FX revaluation. The AI receipt reader is a demo and can misread digits and Arabic item names, so its output must always be reviewed.
+
 ## Scope (honest)
 Included: customers/leads and deals, sales orders, purchase orders, stock with weighted-average cost, invoices and vendor bills,
 double-entry journal, trial balance / P&L / balance sheet, employees, leave requests, payroll run, roles per module, Arabic RTL + English.
 Included in round 4: per-field audit log (admin screen), multiple warehouses with transfers, purchase-order approval above 10,000 SAR, printable invoice with a ZATCA Phase 1 style QR (not Phase 2).
-Not included: multi-currency, ZATCA Phase 2 e-invoicing (signed XML, clearance), manufacturing, lots/serials, production-grade money handling (amounts are rounded decimals, not integer halalas), SQLite is single-node.
+Included since: multi-currency documents (rates table, converted once at the document's rate and posted in SAR).
+Not included: FX revaluation of open balances, ZATCA Phase 2 e-invoicing (signed XML, clearance), manufacturing, lots/serials, production-grade money handling (amounts are rounded decimals, not integer halalas), SQLite is single-node.
 
 ## Architecture
 ```
