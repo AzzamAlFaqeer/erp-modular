@@ -82,3 +82,7 @@ The live demo runs on a Cloudflare Durable Object with its built-in SQLite datab
 ## Demo admin endpoints
 
 `POST /api/admin/reset` wipes and reseeds the demo data. `POST /api/admin/clock {"date":"2026-10-05"}` moves the business date for simulations (`null` clears it). Both are admin only.
+
+## AI purchase-receipt scanning
+Menu "مسح إيصال (ذكاء اصطناعي)": photo -> Workers AI vision (llama-4-scout, free allowance) -> editable review table -> "Check totals" (VAT 15%, recomputed vs printed, mismatches flagged) -> Confirm creates vendor (if new), receipt, vendor bill (account 5200 for non-stock lines, inventory for mapped products) and stock receipt. Nothing is saved before confirm. CSV copy of lines available.
+Honest accuracy on one real Saudi supermarket receipt: totals exact, 14/17 line totals exact, Arabic item names NOT read, some digits misread. Always review. Demo only; no ZATCA Phase 2.

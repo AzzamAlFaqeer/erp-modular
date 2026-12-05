@@ -22,3 +22,8 @@ Compared with SAP S/4HANA, Microsoft Dynamics 365, Oracle NetSuite, Odoo and ERP
 | Scale | Millions of rows, many tenants | One demo database in one Durable Object | Not designed for it |
 
 Known approximations: returns restock at the current average cost, not the original sale cost; average cost is rounded to 0.01, so stock value and the ledger can differ by a few riyals over hundreds of operations (the load test measured -2.87 SAR over 800 operations).
+
+## Update: AI receipts, approval rules, invoice lines
+- AI receipt capture with mandatory human review: done (see README for measured accuracy).
+- Configurable approval thresholds (data table): done. Invoice lines + QR (Phase 1): done.
+- Still open: multi-currency, dashboard polish, ZATCA Phase 2.
