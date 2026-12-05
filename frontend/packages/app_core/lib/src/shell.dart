@@ -137,10 +137,36 @@ class DashboardPage extends ConsumerWidget {
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => ErrorView(e, retry: () => ref.invalidate(kpisProvider)),
         data: (list) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Wrap(spacing: 14, runSpacing: 14, children: [for (final x in list) KpiCard(x)]),
+          for (final g in _groupKpis(list)) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 14, bottom: 8),
+              child: Text(_sectionTitle(context, g.key), style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+            ),
+            Wrap(spacing: 14, runSpacing: 14, children: [for (final x in g.value) KpiCard(x)]),
+          ],
+          const SizedBox(height: 12),
           for (final f in ref.watch(featuresProvider)) for (final b in f.dashboard) b(context),
         ]),
       ),
     );
   }
 }
+
+/// KPIs arrive as "module.name"; the dashboard shows one titled section per module, in the order they arrive.
+List<MapEntry<String, List<Kpi>>> _groupKpis(List<Kpi> list) {
+  final m = <String, List<Kpi>>{};
+  for (final k in list) {
+    m.putIfAbsent(k.key.split('.').first, () => []).add(k);
+  }
+  return m.entries.toList();
+}
+
+String _sectionTitle(BuildContext c, String k) => switch (k) {
+      'acc' => tr(c, 'Accounting', 'المحاسبة'),
+      'inv' => tr(c, 'Inventory', 'المخزون'),
+      'sal' => tr(c, 'Sales', 'المبيعات'),
+      'pur' => tr(c, 'Purchasing', 'المشتريات'),
+      'hr' => tr(c, 'Human resources', 'الموارد البشرية'),
+      'crm' => tr(c, 'Customers', 'العملاء'),
+      _ => k,
+    };

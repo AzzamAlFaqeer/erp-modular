@@ -169,3 +169,19 @@ test('receipt confirm: new supplier, stock for mapped lines, expense for the res
   assert.equal((await api('warehouse', 'POST', '/purchasing/receipts/confirm', { ...bad, accept_warnings: true })).data.warnings.includes('receipt total is 150'), true);
   assert.ok((await api('admin', 'GET', '/admin/audit?q=pur_receipts')).data.items.some((x: any) => x.action === 'create' && x.user_email === 'warehouse@demo.local'));
 });
+
+test('multi-currency: rate table, SAR ledger, VAT, unknown currency rejected, ledger stays balanced', async () => {
+  const cur = (await api('accountant', 'GET', '/accounting/currencies')).data.items;
+  assert.equal(cur.find((c: any) => c.code === 'SAR').rate, 1);
+  assert.equal((await api('accountant', 'POST', '/accounting/fxdocs', { kind: 'vendor', partner_name: 'Acme US', currency: 'XYZ', amount_foreign: 100 })).status, 400);
+  const r = await api('accountant', 'POST', '/accounting/fxdocs', { kind: 'vendor', partner_name: 'Acme US', currency: 'usd', amount_foreign: 1000, vat_rate: 0 });
+  assert.equal(r.status, 200);
+  const d = (await api('accountant', 'GET', `/accounting/fxdocs/${r.data.id}`)).data;
+  assert.equal(d.base_subtotal, 3750); assert.equal(d.base_total, 3750); assert.ok(d.invoice_ref);
+  const c = await api('accountant', 'POST', '/accounting/fxdocs', { kind: 'customer', partner_name: 'Gulf Co', currency: 'EUR', amount_foreign: 200, rate: 4.1 });
+  const dc = (await api('accountant', 'GET', `/accounting/fxdocs/${c.data.id}`)).data;
+  assert.equal(dc.base_subtotal, 820); assert.equal(dc.base_tax, 123); assert.equal(dc.base_total, 943);
+  const tb = (await api('accountant', 'GET', '/accounting/reports/trial-balance')).data;
+  assert.equal(tb.totalDebit, tb.totalCredit);
+  assert.equal((await api('sales', 'POST', '/accounting/fxdocs', { kind: 'vendor', partner_name: 'x', currency: 'USD', amount_foreign: 1 })).status, 403);
+});

@@ -50,6 +50,75 @@ const invoices: ResourceDef = {
   hooks: { lockedReason: readOnlyLock },
 };
 
+
+const currencies: ResourceDef = {
+  name: 'currencies', table: 'acc_currencies', label: { en: 'Currency / rate', ar: 'عملة / سعر صرف' }, sort: 'code', searchable: ['code', 'name'],
+  writeRoles: ['accountant'],
+  fields: [
+    field('code', 'string', 'Code (ISO)', 'الرمز', { required: true, list: true }),
+    field('name', 'string', 'Name', 'الاسم', { required: true, list: true }),
+    field('rate', 'number', 'Rate (1 unit = ? SAR)', 'السعر (الوحدة = كم ريال)', { required: true, list: true }),
+    field('updated', 'date', 'Rate date', 'تاريخ السعر', { list: true }),
+  ],
+  hooks: { validate(rec, _l, _c, existing) {
+    rec.code = String(rec.code ?? '').trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(rec.code)) throw badRequest('Currency code must be 3 letters');
+    if (!(Number(rec.rate) > 0)) throw badRequest('Rate must be greater than zero');
+    if (existing?.code === 'SAR' && Number(rec.rate) !== 1) throw badRequest('Base currency SAR must stay 1');
+  } },
+};
+
+/** Foreign-currency document. The ledger stays in the base currency (SAR): amounts are converted once, at the rate on the document, and posted. No revaluation of open balances. */
+const fxdocs: ResourceDef = {
+  name: 'fxdocs', table: 'acc_fxdocs', label: { en: 'Foreign-currency bill/invoice', ar: 'فاتورة بعملة أجنبية' }, searchable: ['number', 'partner_name', 'currency'],
+  numbering: { field: 'number', prefix: 'FX' }, noDelete: true, writeRoles: ['accountant'],
+  fields: [
+    field('number', 'string', 'Number', 'الرقم', { readOnly: true, list: true }),
+    field('kind', 'enum', 'Type', 'النوع', { required: true, list: true, default: 'vendor', options: enumOpts(['vendor', 'Vendor bill', 'فاتورة مورّد'], ['customer', 'Customer invoice', 'فاتورة عميل']) }),
+    field('partner_name', 'string', 'Partner', 'الطرف', { required: true, list: true }),
+    field('currency', 'string', 'Currency (e.g. USD)', 'العملة (مثل USD)', { required: true, list: true }),
+    field('amount_foreign', 'money', 'Amount before VAT (foreign)', 'المبلغ قبل الضريبة (بالأجنبي)', { required: true, list: true }),
+    field('rate', 'number', 'Rate to SAR (empty = table rate)', 'سعر الصرف (فارغ = من الجدول)'),
+    field('vat_rate', 'number', 'VAT % (0 for export/import)', 'الضريبة % (0 للتصدير/الاستيراد)', { default: 15 }),
+    field('base_subtotal', 'money', 'Subtotal SAR', 'قبل الضريبة (ريال)', { readOnly: true }),
+    field('base_tax', 'money', 'VAT SAR', 'الضريبة (ريال)', { readOnly: true }),
+    field('base_total', 'money', 'Total SAR', 'الإجمالي (ريال)', { readOnly: true, list: true }),
+    field('invoice_ref', 'string', 'Posted as', 'رقم الفاتورة المرحّلة', { readOnly: true, list: true }),
+  ],
+  hooks: {
+    lockedReason: () => 'Posted to the ledger; cannot be changed',
+    validate(rec, _l, ctx) {
+      const cur = ctx.db.get('SELECT rate FROM acc_currencies WHERE code = ?', String(rec.currency ?? '').trim().toUpperCase());
+      if (!cur) throw badRequest(`Unknown currency ${rec.currency}. Add it under currencies first`);
+      if (!(Number(rec.amount_foreign) > 0)) throw badRequest('Amount must be greater than zero');
+      if (rec.rate !== undefined && rec.rate !== null && rec.rate !== '' && !(Number(rec.rate) > 0)) throw badRequest('Rate must be greater than zero');
+      const v = rec.vat_rate === undefined || rec.vat_rate === null || rec.vat_rate === '' ? 15 : Number(rec.vat_rate);
+      if (![0, 15].includes(v)) throw badRequest('VAT must be 0 or 15');
+    },
+    beforeSave(rec, _l, ctx) {
+      rec.currency = String(rec.currency).trim().toUpperCase();
+      const table = ctx.db.get('SELECT rate FROM acc_currencies WHERE code = ?', rec.currency)!.rate;
+      const rate = rec.rate === undefined || rec.rate === null || rec.rate === '' ? table : Number(rec.rate);
+      const v = rec.vat_rate === undefined || rec.vat_rate === null || rec.vat_rate === '' ? 15 : Number(rec.vat_rate);
+      rec.rate = rate; rec.vat_rate = v;
+      rec.base_subtotal = round2(Number(rec.amount_foreign) * rate);
+      rec.base_tax = round2(rec.base_subtotal * v / 100);
+      rec.base_total = round2(rec.base_subtotal + rec.base_tax);
+    },
+    afterCreate(rec, ctx) {
+      const vendor = rec.kind === 'vendor';
+      const line = [{ name: `${rec.currency} ${rec.amount_foreign} @ ${rec.rate}`, qty: 1, unitPrice: rec.base_subtotal }];
+      const inv = createInvoice(ctx, vendor ? 'vendor' : 'customer', rec.partner_name, rec.number, rec.base_subtotal, rec.base_tax, rec.base_total, line);
+      const memo = `${vendor ? 'Vendor bill' : 'Invoice'} ${inv.number} (${rec.currency} ${rec.amount_foreign} @ ${rec.rate} = SAR ${rec.base_subtotal})`;
+      postEntry(ctx, { date: ctx.today(), memo, source: `fx:${rec.number}`,
+        lines: vendor
+          ? [{ account: A.purchases, debit: rec.base_subtotal }, ...(rec.base_tax ? [{ account: A.vatIn, debit: rec.base_tax }] : []), { account: A.ap, credit: rec.base_total }]
+          : [{ account: A.ar, debit: rec.base_total }, { account: A.revenue, credit: rec.base_subtotal }, ...(rec.base_tax ? [{ account: A.vatOut, credit: rec.base_tax }] : [])] });
+      patchRecord(ctx.db, 'acc_fxdocs', rec.id, { invoice_ref: inv.number });
+    },
+  },
+};
+
 const entries: ResourceDef = {
   name: 'journal', table: 'acc_entries', label: { en: 'Journal entry', ar: 'قيد يومية' }, searchable: ['memo', 'source'],
   noCreate: true, noDelete: true,
@@ -112,6 +181,8 @@ export const accounting: ModuleManifest = {
   roles: ['accountant'],
   menu: [
     { key: 'acc-invoices', path: '/accounting/invoices', icon: 'invoice', label: { en: 'Invoices & bills', ar: 'الفواتير' } },
+    { key: 'acc-fx', path: '/accounting/fxdocs', icon: 'invoice', label: { en: 'Foreign-currency documents', ar: 'فواتير بعملة أجنبية' } },
+    { key: 'acc-cur', path: '/accounting/currencies', icon: 'account', label: { en: 'Currencies & rates', ar: 'العملات وأسعار الصرف' } },
     { key: 'acc-journal', path: '/accounting/journal', icon: 'book', label: { en: 'Journal', ar: 'قيود اليومية' } },
     { key: 'acc-accounts', path: '/accounting/accounts', icon: 'account', label: { en: 'Chart of accounts', ar: 'دليل الحسابات' } },
     { key: 'acc-reports', path: '/accounting/reports', icon: 'chart', label: { en: 'Reports', ar: 'التقارير' } },
@@ -120,8 +191,10 @@ export const accounting: ModuleManifest = {
   migrations: [`INSERT INTO acc_accounts (code, name, type) SELECT '5100', 'Inventory adjustments (shrinkage)', 'expense'
     WHERE EXISTS (SELECT 1 FROM acc_accounts) AND NOT EXISTS (SELECT 1 FROM acc_accounts WHERE code = '5100')`,
     `INSERT INTO acc_accounts (code, name, type) SELECT '5200', 'Purchases (non-stock expenses)', 'expense'
-    WHERE EXISTS (SELECT 1 FROM acc_accounts) AND NOT EXISTS (SELECT 1 FROM acc_accounts WHERE code = '5200')`],
-  resources: [invoices, entries, accounts],
+    WHERE EXISTS (SELECT 1 FROM acc_accounts) AND NOT EXISTS (SELECT 1 FROM acc_accounts WHERE code = '5200')`,
+    `INSERT INTO acc_currencies (code, name, rate, updated) SELECT 'SAR', 'Saudi riyal (base)', 1, date('now') WHERE EXISTS (SELECT 1 FROM acc_accounts) AND NOT EXISTS (SELECT 1 FROM acc_currencies)`,
+    `INSERT INTO acc_currencies (code, name, rate, updated) SELECT c, n, r, date('now') FROM (SELECT 'USD' c, 'US dollar' n, 3.75 r UNION ALL SELECT 'EUR', 'Euro', 4.05 UNION ALL SELECT 'AED', 'UAE dirham', 1.02) WHERE EXISTS (SELECT 1 FROM acc_accounts) AND NOT EXISTS (SELECT 1 FROM acc_currencies WHERE code = 'USD')`],
+  resources: [invoices, fxdocs, currencies, entries, accounts],
   services(ctx) {
     const api: AccountingApi = { postEntry: (e) => postEntry(ctx, e) };
     ctx.services.register('accounting', api);
@@ -261,6 +334,8 @@ export const accounting: ModuleManifest = {
       [A.shrink, 'Inventory adjustments (shrinkage)', 'expense'], [A.purchases, 'Purchases (non-stock expenses)', 'expense'], [A.salaries, 'Salaries expense', 'expense'],
     ];
     for (const [code, name, type] of chart) ctx.db.run('INSERT INTO acc_accounts (code,name,type) VALUES (?,?,?)', code, name, type);
+    for (const [c, n, r] of [['SAR', 'Saudi riyal (base)', 1], ['USD', 'US dollar', 3.75], ['EUR', 'Euro', 4.05], ['AED', 'UAE dirham', 1.02]] as const)
+      ctx.db.run('INSERT INTO acc_currencies (code,name,rate,updated) VALUES (?,?,?,?)', c, n, r, ctx.today());
     // Demo opening balances. Stock value equals the inventory demo seed (12x2500 + 25x480 + 40x70 + 60x38 + 8x610 + 3x1250).
     postEntry(ctx, { date: ctx.today(), memo: 'Opening balances (demo data)', source: 'opening',
       lines: [{ account: A.cash, debit: 200000 }, { account: A.inventory, debit: 55710 }, { account: A.equity, credit: 255710 }] });
